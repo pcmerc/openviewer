@@ -48,6 +48,29 @@ export function fmtTime(study: StudyDetail, t: number, format: "clock" | "elapse
   return fmtHMS(t, decimals);
 }
 
+/**
+ * Parse a time typed by the user into a recording offset in seconds.
+ * Accepts plain seconds, "hh:mm:ss", and "hh:mm" (clock) or "mm:ss" (elapsed).
+ * Clock times map to their first occurrence after the recording start.
+ */
+export function parseTimeInput(study: StudyDetail, text: string, format: "clock" | "elapsed"): number | null {
+  const s = text.trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  const m = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/.exec(s);
+  if (!m) return null;
+  const [a, b, c] = [Number(m[1]), Number(m[2]), m[3] === undefined ? null : Number(m[3])];
+  if (b >= 60 || (c !== null && c >= 60)) return null;
+  if (format === "clock") {
+    const start = clockAt(study, 0);
+    if (start !== null) {
+      if (a >= 24) return null;
+      const target = a * 3600 + b * 60 + (c ?? 0);
+      return (((target - start) % 86400) + 86400) % 86400;
+    }
+  }
+  return c === null ? a * 60 + b : a * 3600 + b * 60 + c;
+}
+
 export function fmtDuration(secs: number): string {
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);

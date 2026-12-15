@@ -310,3 +310,21 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius
 .stack-avatars { display: flex; }
 .stack-avatars .avatar { width: 22px; height: 22px; font-size: 9.5px; margin-left: -6px; border: 2px solid var(--bg-2); background: var(--surface-3); color: var(--text); }
 .stack-avatars .avatar:first-child { margin-left: 0; }
+
+/* Popovers anchored to toolbar buttons */
+.anchor { position: relative; }
+.popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; background: var(--surface); border: 1px solid var(--border-2); border-radius: var(--radius); box-shadow: var(--shadow); }
+.popover-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-bottom: 1px solid var(--border); }
+.channels-panel { width: 340px; }
+.channel-list { max-height: min(60vh, 520px); overflow: auto; padding: 4px 0; }
+.channel-row { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
+.channel-row:hover { background: var(--surface-2); }
+.channel-row .name { flex: 1; font-size: 12.5px; }
+.channel-row.off .name { color: var(--text-3); text-decoration: line-through; }
+.select.sm { height: 26px; font-size: 12px; padding: 0 6px; }
+.clock-btn { cursor: pointer; }
+.clock-btn:hover { border-color: var(--border-2); }
+.clock input { width: 110px; font: inherit; background: transparent; border: 0; color: var(--text); outline: none; }
+.clock .page { font-family: var(--font); font-size: 12px; color: var(--text-3); }
+.seg button:disabled { opacity: .4; cursor: not-allowed; }
+.clock input.bad { color: var(--danger); }
