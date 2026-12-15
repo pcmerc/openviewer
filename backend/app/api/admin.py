@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -11,6 +13,8 @@ from ..auth import ROLE_ADMIN, ROLE_DEV, Principal, require_roles
 from ..config import get_settings
 from ..db import get_db
 from ..models import AuditEvent, Study
+from ..scanner import PENDING_GRACE
+from ..writeback import studies_awaiting_writeback
 
 router = APIRouter(prefix="/api/admin")
 
@@ -22,6 +26,7 @@ def status(request: Request, p: Principal = Depends(require_roles(ROLE_ADMIN, RO
     for loc_id, st, n in db.execute(select(Study.location_id, Study.status, func.count()).group_by(Study.location_id, Study.status)):
         counts.setdefault(loc_id, {})[st] = n
     settings = get_settings()
+    pending_before = datetime.now(timezone.utc) - PENDING_GRACE
     return {
         "version": settings.version,
         "revision": settings.revision[:12],
@@ -34,6 +39,8 @@ def status(request: Request, p: Principal = Depends(require_roles(ROLE_ADMIN, RO
             {
                 "id": l.id, "name": l.name, "path": l.path, "groups": sorted(l.groups),
                 "allow_comment_writeback": l.allow_comment_writeback, "studies": counts.get(l.id, {}),
+                # Studies whose comments are saved in OpenViewer but not yet in their .lay file.
+                "writeback_pending": len(studies_awaiting_writeback(db, l.id, pending_before)),
             }
             for l in request.app.state.locations.values()
         ],

@@ -26,7 +26,9 @@ export default function CommentsPanel({
   const toast = useToast();
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<Annotation | null>(null);
-  const [category, setCategory] = useState("Possible seizure");
+  // No category until the reader picks one: a default would label plain notes
+  // (and the study file) with a finding nobody chose.
+  const [category, setCategory] = useState("");
   const [text, setText] = useState("");
   const [duration, setDuration] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -60,6 +62,7 @@ export default function CommentsPanel({
       if (r.warning) toast(r.warning, "warn");
       else toast(editing ? "Comment updated" : study.writeback_enabled ? "Comment saved to study file" : "Comment saved");
       setText("");
+      setCategory("");
       setDuration(0);
       setEditing(null);
       reload();
@@ -162,7 +165,7 @@ export default function CommentsPanel({
             <span className="faint mono" style={{ fontSize: 12, display: "flex", gap: 5, alignItems: "center" }}>
               <Clock size={12} /> {fmtTime(study, at, prefs.timeFormat, 1)}
               {editing && (
-                <button className="btn ghost icon sm" aria-label="Cancel edit" onClick={() => { setEditing(null); setText(""); }}>
+                <button className="btn ghost icon sm" aria-label="Cancel edit" onClick={() => { setEditing(null); setText(""); setCategory(""); setDuration(0); }}>
                   <X size={14} />
                 </button>
               )}

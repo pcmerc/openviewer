@@ -12,8 +12,9 @@ import hashlib
 import logging
 import os
 import secrets
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .layfile import LayComment, read_lay, replace_comment_lines
@@ -22,6 +23,25 @@ from .locks import study_lock
 from .models import Annotation, Study
 
 log = logging.getLogger("openviewer.writeback")
+
+
+def studies_awaiting_writeback(db: Session, location_id: str, pending_before: datetime) -> list[str]:
+    """IDs of a location's .lay/.dat studies whose app comments are not in the study file yet.
+
+    A failed write-back counts at once. A pending one counts only once it is
+    older than ``pending_before``, so a save that is still in progress is not
+    picked up (pending rows are otherwise left behind only by a crash).
+    """
+    stale = or_(
+        Annotation.writeback_state == "failed",
+        (Annotation.writeback_state == "pending") & (Annotation.updated_at < pending_before),
+    )
+    return list(db.scalars(
+        select(Study.id).distinct()
+        .join(Annotation, Annotation.study_id == Study.id)
+        .where(Study.location_id == location_id, Study.format == "lay-dat", Study.status == "ok",
+               Annotation.origin == "app", stale)
+    ))
 
 
 class WritebackError(RuntimeError):

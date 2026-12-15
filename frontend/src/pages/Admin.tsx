@@ -81,7 +81,19 @@ function Status({ isAdmin }: { isAdmin: boolean }) {
                 <td>
                   <div className="chips">{l.groups.map((g) => <span key={g} className="badge">{g}</span>)}</div>
                 </td>
-                <td>{l.allow_comment_writeback ? <span className="badge live" style={{ animation: "none" }}>Enabled</span> : <span className="badge">Off</span>}</td>
+                <td>
+                  {l.allow_comment_writeback ? <span className="badge live" style={{ animation: "none" }}>Enabled</span> : <span className="badge">Off</span>}
+                  {l.writeback_pending > 0 && (
+                    <div style={{ marginTop: 4 }}>
+                      <span
+                        className="badge warn"
+                        title="Comments saved in OpenViewer but not yet written to the study's .lay file. Check that the app can write to this location; it retries every few minutes."
+                      >
+                        {l.writeback_pending} {l.writeback_pending === 1 ? "study" : "studies"} not written
+                      </span>
+                    </div>
+                  )}
+                </td>
                 <td className="tnum">
                   {Object.entries(l.studies).map(([k, v]) => (
                     <div key={k}>

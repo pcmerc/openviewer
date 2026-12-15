@@ -202,7 +202,7 @@ export interface AdminStatus {
   version: string;
   revision: string;
   scanner: { enabled: boolean; last_run: string | null; last_stats: Record<string, Record<string, number>> };
-  locations: { id: string; name: string; path: string; groups: string[]; allow_comment_writeback: boolean; studies: Record<string, number> }[];
+  locations: { id: string; name: string; path: string; groups: string[]; allow_comment_writeback: boolean; studies: Record<string, number>; writeback_pending: number }[];
 }
 
 export interface AuditEvent {

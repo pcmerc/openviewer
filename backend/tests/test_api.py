@@ -444,3 +444,72 @@ def test_stale_edit_rejected(client):
     assert r.status_code == 409
     r = client.delete(f"/api/annotations/{a['id']}", params={"expected_updated_at": a["updated_at"]}, headers=h)
     assert r.status_code == 409
+
+
+def test_failed_writeback_is_reported_and_retried(client, study_root, monkeypatch):
+    """A comment that cannot be written to the .lay is flagged, counted for
+    admins, and written by the scanner once the file is writable again."""
+    from app import writeback
+
+    csrf = dev_login(client, "alice", ["ov-user", "ov-admin", "eeg-icu"])
+    st = first_study(client)
+    url = f"/api/studies/{st['id']}/annotations"
+    lay = study_root / "icu" / "alpha.lay"
+
+    real_write = writeback._atomic_write
+
+    def denied(*args, **kwargs):
+        raise PermissionError("read-only share")
+
+    monkeypatch.setattr(writeback, "_atomic_write", denied)
+    r = client.post(url, json={"onset": 12, "text": "spike train"}, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 201
+    assert "not yet written to the study file" in r.json()["warning"] and "Retry sync" in r.json()["warning"]
+    assert r.json()["annotation"]["writeback_state"] == "failed"
+    assert b"spike train" not in lay.read_bytes()
+    icu = {l["id"]: l for l in client.get("/api/admin/status").json()["locations"]}["icu"]
+    assert icu["writeback_pending"] == 1
+
+    scan(client)  # still not writable: stays failed
+    assert client.get(url).json()["items"][-1]["writeback_state"] == "failed"
+
+    monkeypatch.setattr(writeback, "_atomic_write", real_write)
+    scan(client)
+    assert b"spike train" in lay.read_bytes()
+    assert {a["writeback_state"] for a in client.get(url).json()["items"] if a["origin"] == "app"} == {"written"}
+    icu = {l["id"]: l for l in client.get("/api/admin/status").json()["locations"]}["icu"]
+    assert icu["writeback_pending"] == 0
+
+
+def test_writeback_retry_is_spaced_and_skips_saves_in_progress(client, study_root):
+    from datetime import datetime, timedelta, timezone
+
+    from app import db as dbmod
+    from app.models import Annotation, Study
+    from app.scanner import WRITEBACK_RETRY_SECONDS, retry_writebacks
+
+    dev_login(client)
+    st = first_study(client)
+    loc = client.app.state.locations["icu"]
+    with dbmod.session_factory()() as db:
+        a = Annotation(study_id=st["id"], origin="app", onset=3, duration=0, category="", text="in flight",
+                       created_by="alice", author_name="alice", updated_by="alice", writeback_state="pending")
+        db.add(a)
+        db.commit()
+        tries: dict[str, float] = {}
+        # A save that has only just happened is left to the request handling it.
+        assert retry_writebacks(db, loc, tries, now=12.0)["writeback_retried"] == 0
+
+        a.writeback_state = "failed"
+        db.commit()
+        assert retry_writebacks(db, loc, {st["id"]: 12.0}, now=12.0 + WRITEBACK_RETRY_SECONDS - 1)["writeback_retried"] == 0
+        # Due again (and "never tried" is due even right after boot, when monotonic time is small).
+        assert retry_writebacks(db, loc, tries, now=12.0) == {"writeback_retried": 1, "writeback_written": 1}
+        assert st["id"] not in tries
+
+        a.writeback_state = "pending"
+        a.updated_at = datetime.now(timezone.utc) - timedelta(minutes=5)  # left behind by a crash
+        db.commit()
+        assert retry_writebacks(db, loc, tries, now=13.0)["writeback_written"] == 1
+        assert db.get(Annotation, a.id).writeback_state == "written"
+        assert db.get(Study, st["id"]).format == "lay-dat"

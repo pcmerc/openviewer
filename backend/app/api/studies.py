@@ -306,7 +306,8 @@ def _writeback(db: Session, loc: Location, study: Study) -> str | None:
         write_annotations(db, loc, study)
         return None
     except WritebackError:
-        return "Saved, but the comment could not be written to the study file yet. It will be retried."
+        return ("Saved in OpenViewer, but not yet written to the study file. "
+                "OpenViewer retries every few minutes; use Retry sync to try now.")
 
 
 @router.get("/studies/{study_id}/annotations")
