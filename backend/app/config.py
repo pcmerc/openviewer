@@ -90,6 +90,10 @@ class Settings(BaseSettings):
 
     static_dir: str = ""  # built frontend; empty disables static serving
 
+    # Set by the image build (OV_VERSION / OV_REVISION); shown to admins only.
+    version: str = "dev"
+    revision: str = ""
+
     @model_validator(mode="after")
     def _guard_production(self) -> "Settings":
         if self.environment == "production":

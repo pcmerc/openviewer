@@ -1,0 +1,5 @@
+# Development and test dependencies. Locked with hashes in requirements-dev.txt:
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-dev.in
+-c requirements.txt
+-r requirements.in
+pytest>=8

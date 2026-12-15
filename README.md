@@ -157,6 +157,71 @@ your locations returns 404, and the attempt is audited.
 * Infrastructure you must provide: TLS on the ALB, encryption at rest (RDS,
   EFS, EBS), private subnets, an AWS BAA, and backups.
 
+## Images and releases
+
+Images are published to **`ghcr.io/pcmerc/openviewer`** for `linux/amd64` and
+`linux/arm64` (Graviton) by `.github/workflows/ci.yml`:
+
+| Event | What runs | Image tags |
+| --- | --- | --- |
+| Pull request | Tests, image build and vulnerability scan | none (nothing is published) |
+| Push to `main` | The same, then publish | `edge`, `sha-<commit>` |
+| Tag `vX.Y.Z` | The same, then publish and a GitHub Release | `X.Y.Z`, `X.Y`, `X` (from 1.0), `latest`, `sha-<commit>` |
+
+Tags with a suffix (e.g. `v1.2.0-rc.1`) become pre-releases and do not move
+`latest`. Deploy a full version (`0.1.0`) or, better, a digest; avoid `latest`
+and `edge` in production.
+
+**Cutting a release:** merge to `main`, check CI is green, then tag the commit:
+
+```bash
+git tag -a v0.2.0 -m "OpenViewer 0.2.0"
+```
+
+```bash
+git push origin v0.2.0
+```
+
+The release notes list the image digest and tags, the commits since the last
+release, and the upgrade steps. The release also attaches
+`docker-compose.prod.yml`, `env.example` and `locations.example.yaml`.
+
+**Supply chain:**
+
+* Python dependencies are installed from `backend/requirements.txt`, which is
+  hash-locked; npm dependencies come from `package-lock.json`.
+* The image runs as UID 10001, has no `pip`, and works with a read-only root
+  filesystem and all Linux capabilities dropped.
+* Each build is scanned with Trivy and fails on fixable CRITICAL
+  vulnerabilities. The scan runs in a job without publishing credentials.
+* Published images carry an SBOM and a signed build-provenance attestation.
+  To verify an image before deploying it:
+
+```bash
+gh attestation verify oci://ghcr.io/pcmerc/openviewer:0.1.0 -R pcmerc/openviewer
+```
+
+* Dependabot opens weekly updates for Python, npm, the base images and the
+  Actions used by the workflow.
+
+**Pulling from ECS/EKS:**
+
+* A new GHCR package is private. Either make it public (Package settings → Change
+  visibility; the image holds no secrets or data), or give ECS a GitHub token
+  with `read:packages` through Secrets Manager (`repositoryCredentials`).
+* If you need private images inside AWS, mirror them with an ECR pull-through
+  cache.
+
+**Single host:** `deploy/docker-compose.prod.yml` runs a released image with
+migrations as a one-shot service before the app, plus the same hardening:
+
+```bash
+OPENVIEWER_VERSION=0.1.0 docker compose -f deploy/docker-compose.prod.yml up -d
+```
+
+**Version shown in the app:** the admin status page shows the image's version
+and commit, from `OV_VERSION` and `OV_REVISION`, which are set at build time.
+
 ## Deployment on AWS
 
 * **Compute:** ECS or EKS, two or more replicas behind an ALB. EFS mounts work
@@ -168,6 +233,8 @@ your locations returns 404, and the attempt is audited.
   the container's UID (10001), so ensure the recording system can still
   rewrite it.
 * Set `FORWARDED_ALLOW_IPS` to the ALB subnets so audit IPs are correct.
+* **Task hardening:** `readonlyRootFilesystem: true`, drop all capabilities,
+  run as user `10001`, and leave privileged mode off.
 
 ### Database migrations
 
@@ -213,6 +280,19 @@ cd backend && pytest
 
 ```bash
 cd frontend && npm ci && npm run dev
+```
+
+Python dependencies are declared with version ranges in
+`backend/requirements.in` and `requirements-dev.in`, and locked with hashes in
+the matching `.txt` files. After changing an `.in` file, re-lock from
+`backend/` with pip-tools:
+
+```bash
+pip-compile --generate-hashes --allow-unsafe --strip-extras requirements.in
+```
+
+```bash
+pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-dev.in
 ```
 
 Or run everything with `docker compose up --build`: dev sign-in, synthetic

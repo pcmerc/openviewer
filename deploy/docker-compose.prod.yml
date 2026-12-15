@@ -1,0 +1,39 @@
+# Run a released OpenViewer image on a single host (e.g. an EC2 instance that
+# has the study shares mounted). ECS/EKS deployments use the same image,
+# settings and hardening; see the README.
+#
+#   cp env.example openviewer.env                  # fill in; keep it out of git
+#   cp locations.example.yaml locations.yaml
+#   OPENVIEWER_VERSION=0.1.0 docker compose -f docker-compose.prod.yml up -d
+#
+# The database is external (e.g. RDS PostgreSQL 16, OV_DATABASE_URL in the env
+# file). The "migrate" service applies migrations before the app starts.
+# Terminate TLS in front of the app (ALB or a reverse proxy); it listens on
+# localhost only here.
+
+x-openviewer: &openviewer
+  image: ghcr.io/pcmerc/openviewer:${OPENVIEWER_VERSION:?set OPENVIEWER_VERSION, e.g. 0.1.0}
+  env_file: openviewer.env
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - ./locations.yaml:/etc/openviewer/locations.yaml:ro
+    # Study shares (NFS / SMB / EFS) mounted on the host. Use :ro unless a
+    # location has allow_comment_writeback enabled.
+    - /mnt/eeg:/mnt/eeg
+
+services:
+  migrate:
+    <<: *openviewer
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  app:
+    <<: *openviewer
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    stop_grace_period: 30s

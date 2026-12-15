@@ -12,3 +12,7 @@ frontend/dist/
 sample-data/
 *.edf
 *.bdf
+# Deployment settings filled in from deploy/env.example
+openviewer.env
+deploy/*.env
+!deploy/env.example

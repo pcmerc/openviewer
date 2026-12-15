@@ -150,7 +150,8 @@ def test_dev_role_cannot_annotate_or_read_audit(client):
     st = first_study(client)
     r = client.post(f"/api/studies/{st['id']}/annotations", json={"onset": 1, "text": "x"}, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 403
-    assert client.get("/api/admin/status").status_code == 200
+    status = client.get("/api/admin/status")
+    assert status.status_code == 200 and status.json()["version"] == "dev"
     assert client.get("/api/admin/audit").status_code == 403
 
 

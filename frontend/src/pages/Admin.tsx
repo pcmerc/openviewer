@@ -46,6 +46,10 @@ function Status({ isAdmin }: { isAdmin: boolean }) {
           <div className="faint" style={{ fontSize: 13 }}>
             {s.scanner.enabled ? (s.scanner.last_run ? `Last scan ${relTime(s.scanner.last_run)}` : "Waiting for first scan (or another instance is scanning)") : "Disabled on this instance"}
           </div>
+          <div className="faint mono" style={{ fontSize: 11, marginTop: 2 }}>
+            OpenViewer {s.version}
+            {s.revision ? ` · ${s.revision}` : ""}
+          </div>
         </div>
         {isAdmin && (
           <button className="btn" onClick={() => api.rescan().then(() => toast("Rescan requested"))}>
