@@ -3,7 +3,7 @@
 Web-based EEG review for studies written to shared storage. Clinicians sign in
 with SSO, pick a study, play or scrub through the waveforms with montages,
 filters and quantitative trends, and leave timestamped comments. Comments on
-Persyst Layout studies are written back into the `.lay` `[Comments]` section.
+LAY/DAT studies are written back into the `.lay` `[Comments]` section.
 Many clinicians can review and comment on the same study at the same time.
 
 > **Regulatory note.** EEG review software and quantitative EEG trends are
@@ -16,7 +16,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Area | What it does |
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
-| Formats | Persyst Layout (`.lay` + `.dat`), EDF / EDF+ (incl. annotations), BioSemi BDF / BDF+. Pluggable reader interface for more. |
+| Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BioSemi BDF / BDF+. Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
 | Comments | Categories, durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
@@ -52,7 +52,7 @@ Browser (React SPA)  ──HTTPS──>  ALB (TLS, WAF)  ──>  OpenViewer con
 
 ```
 backend/app/
-  formats/        format readers (base interface, Persyst Layout, EDF/BDF)
+  formats/        format readers (base interface, LAY/DAT, EDF/BDF)
   layfile.py      .lay parsing and comment-section editing
   eeg.py          montages, filters, decimation, trends
   scanner.py      polling indexer
@@ -302,12 +302,12 @@ when `OV_ENVIRONMENT=production`. Tests run on SQLite by default; set
 
 ## Format roadmap
 
-Persyst lists about 70 formats. Formats whose readers require a Windows
-vendor SDK are out of scope (Cadwell Easy 3 / Arc, Compumedics ProFusion,
-EBNeuro GaINT, Stellate Harmonie, DeltaMed). The rest, in suggested order,
-depend on getting sample files to validate against:
+Clinical EEG systems write about 70 recording formats. Formats whose readers
+require a Windows vendor SDK are out of scope (Cadwell Easy 3 / Arc,
+Compumedics ProFusion, EBNeuro GaINT, Stellate Harmonie, DeltaMed). The rest,
+in suggested order, depend on getting sample files to validate against:
 
-1. **Done:** Persyst Layout, EDF / EDF+ (also covers Lifelines / Trackit and
+1. **Done:** LAY/DAT, EDF / EDF+ (also covers Lifelines / Trackit and
    Telefactor EDF exports), BioSemi BDF.
 2. **Next:** formats with public specifications or mature open-source
    readers: Micromed `.trc`, Nihon Kohden `.eeg/.pnt`, Natus / Xltek
@@ -317,7 +317,7 @@ depend on getting sample files to validate against:
 
 ## Known gaps / next steps
 
-* Persyst's proprietary analytics (spike / seizure detection, artifact
+* Advanced automated analytics (spike / seizure detection, artifact
   reduction, rhythmicity spectrogram, topographic maps) are not implemented.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.

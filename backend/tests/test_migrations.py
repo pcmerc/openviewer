@@ -57,3 +57,23 @@ def test_audit_trigger_created_by_migration(app_env):
     with eng.connect() as conn:
         n = conn.execute(text("SELECT count(*) FROM pg_trigger WHERE tgname = 'audit_log_no_modify'")).scalar()
     assert n == 1
+
+
+def test_lay_format_id_renamed(app_env):
+    """Studies indexed under the previous .lay/.dat format id keep write-back."""
+    from alembic import command
+
+    from app.models import Study
+
+    eng = _engine(app_env)
+    command.upgrade(dbmod._alembic_config(), "0002")
+    with dbmod.session_factory()() as db:
+        db.add_all([
+            Study(location_id="icu", rel_path="old.lay", format="legacy-lay"),
+            Study(location_id="icu", rel_path="rec.edf", format="edf"),
+        ])
+        db.commit()
+    dbmod.migrate()
+    with eng.connect() as conn:
+        rows = dict(conn.execute(text("SELECT rel_path, format FROM studies")).all())
+    assert rows == {"old.lay": "lay-dat", "rec.edf": "edf"}

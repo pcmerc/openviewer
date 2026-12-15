@@ -1,4 +1,4 @@
-"""Persyst Layout: .lay text header + interleaved int16 .dat."""
+"""LAY/DAT: .lay text header + interleaved int16 .dat."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .base import Comment, FormatError, Patient, Recording
 
 
 class LayRecording(Recording):
-    format_id = "persyst-lay"
+    format_id = "lay-dat"
     supports_writeback = True
 
     def __init__(self, lay_path: str, contains) -> None:
