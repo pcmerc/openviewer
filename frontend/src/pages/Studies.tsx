@@ -171,7 +171,7 @@ function StudyDetailPane({ study }: { study: StudySummary }) {
       </div>
 
       {study.status === "error" && (
-        <div className="error-banner">This study's files could not be read. An administrator can check the System page for details.</div>
+        <div className="error-banner">This study's files could not be read. An administrator can see the reason on the Admin page.</div>
       )}
 
       <div className="stats">

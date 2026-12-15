@@ -149,6 +149,8 @@ export const api = {
       mode: "sso" | "dev" | "unconfigured";
       providers: { id: string; label: string; login_path: string }[];
       idle_timeout_minutes: number;
+      dev_groups?: string[];
+      dev_admin_group?: string;
     }>("GET", "/auth/config"),
   jwtExchange: (token: string, state: string) =>
     request<{ return_to: string }>("POST", "/auth/jwt/exchange", { token, state }),
@@ -193,6 +195,7 @@ export const api = {
   syncAnnotations: (id: string) => request<{ warning: string | null }>("POST", `/api/studies/${encodeURIComponent(id)}/annotations/sync`),
 
   adminStatus: () => request<AdminStatus>("GET", "/api/admin/status"),
+  adminProblems: () => request<{ items: ProblemStudy[]; total: number }>("GET", "/api/admin/problems"),
   rescan: () => request<void>("POST", "/api/admin/rescan"),
   audit: (filters: { actor?: string; action?: string; study_id?: string; before_id?: number }) =>
     request<{ items: AuditEvent[] }>("GET", `/api/admin/audit?${qs(filters)}`),
@@ -203,6 +206,17 @@ export interface AdminStatus {
   revision: string;
   scanner: { enabled: boolean; last_run: string | null; last_stats: Record<string, Record<string, number>> };
   locations: { id: string; name: string; path: string; groups: string[]; allow_comment_writeback: boolean; studies: Record<string, number>; writeback_pending: number }[];
+}
+
+/** A study that cannot be read or is no longer found. id and path are null for locations outside your groups. */
+export interface ProblemStudy {
+  id: string | null;
+  location_id: string;
+  location_name: string;
+  status: "error" | "missing";
+  reason: string | null;
+  path: string | null;
+  updated_at: string | null;
 }
 
 export interface AuditEvent {

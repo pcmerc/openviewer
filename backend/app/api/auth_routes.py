@@ -65,7 +65,7 @@ def _dev_login_available() -> bool:
 
 
 @router.get("/auth/config")
-def auth_config():
+def auth_config(request: Request):
     s = get_settings()
     providers = []
     if s.cognito_configured:
@@ -73,7 +73,14 @@ def auth_config():
     if s.jwt_configured and s.jwt_login_url:
         providers.append({"id": "jwt", "label": f"Continue with {s.jwt_display_name}", "login_path": "/auth/jwt/login"})
     mode = "sso" if providers else ("dev" if _dev_login_available() else "unconfigured")
-    return {"mode": mode, "providers": providers, "idle_timeout_minutes": s.session_idle_timeout_minutes}
+    out = {"mode": mode, "providers": providers, "idle_timeout_minutes": s.session_idle_timeout_minutes}
+    if mode == "dev":
+        # Prefill development sign-in so every configured location is visible.
+        # Group names are only disclosed before sign-in in development mode.
+        loc_groups = sorted({g for loc in request.app.state.locations.values() for g in loc.groups})
+        out["dev_groups"] = s.user_groups[:1] + loc_groups
+        out["dev_admin_group"] = s.admin_groups[0] if s.admin_groups else ""
+    return out
 
 
 def _new_login_request(db: Session, method: str, return_to: str) -> tuple[str, str, str]:
