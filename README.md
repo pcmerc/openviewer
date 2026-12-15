@@ -140,6 +140,34 @@ Study visibility comes from **location permissions**: each watched location in
 the UI, so no user can point the service at arbitrary paths. A study outside
 your locations returns 404, and the attempt is audited.
 
+### Watched folders
+
+Each location is one folder, scanned recursively (up to 8 levels; hidden
+files and symlinks are skipped) every `OV_SCAN_INTERVAL_SECONDS`. Paths are
+exact (no wildcards), and `locations.yaml` is read at startup, so adding a
+location means a restart. For a share laid out per client, with recordings
+in an in-progress folder that are moved to a completed folder after
+processing, use one location per client:
+
+```yaml
+locations:
+  - id: client1
+    name: Client 1
+    path: /mnt/data_store/client1      # covers inprogress/ and complete/
+    groups: [eeg-client1]
+    allow_comment_writeback: true
+```
+
+A study is identified by its path, so a move or rename would normally show
+up as a new study. When a study disappears and another appears **in the same
+location** with the same patient ID, test date and test time (or, if the
+header lacks those, containing a comment line OpenViewer wrote into the
+original), the original entry follows the files: comments keep their
+authors and stay editable, and comments that processing removed from the
+`.lay` are written back into it. If more than one study could match, nothing
+is moved and the original stays listed as missing in Admin. Moves between
+two different locations are not followed.
+
 ## HIPAA-relevant controls
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
