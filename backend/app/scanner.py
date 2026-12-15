@@ -14,16 +14,16 @@ import hashlib
 import logging
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from .datfile import sample_count
 from .layfile import LayError, dat_path_for, read_lay
 from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
-from .models import Annotation, Study
+from .models import Annotation, Study, StudyPresence
 
 log = logging.getLogger("openviewer.scanner")
 
@@ -64,11 +64,13 @@ def sync_file_comments(db: Session, study: Study, comments) -> None:
     app_lines = {a.file_line for a in existing if a.origin == "app" and a.file_line}
     file_rows = {a.file_line: a for a in existing if a.origin == "file"}
     seen: set[str] = set()
+    changed = False
     for c in comments:
         if c.raw in app_lines or c.raw in seen:
             continue
         seen.add(c.raw)
         if c.raw not in file_rows:
+            changed = True
             db.add(
                 Annotation(
                     study_id=study.id, origin="file", onset=c.time, duration=c.duration,
@@ -77,7 +79,10 @@ def sync_file_comments(db: Session, study: Study, comments) -> None:
             )
     for line, a in file_rows.items():
         if line not in seen:
+            changed = True
             db.delete(a)
+    if changed:
+        study.annotations_rev = (study.annotations_rev or 0) + 1
 
 
 def scan_study(db: Session, loc: Location, lay_path: str, study: Study | None) -> Study:
@@ -116,6 +121,8 @@ def scan_study(db: Session, loc: Location, lay_path: str, study: Study | None) -
         study.duration_seconds = n / info.sampling_rate
         study.lay_mtime_ns = st.st_mtime_ns
         study.lay_sha256 = hashlib.sha256(raw).hexdigest()
+        if study.dat_size and dat_size > study.dat_size:
+            study.last_growth_at = datetime.now(timezone.utc)
         study.dat_size = dat_size
         study.dat_filename = info.dat_filename
         study.updated_at = datetime.now(timezone.utc)
@@ -185,6 +192,10 @@ class Scanner:
         self._wake.set()
 
     def run_once(self) -> None:
+        with self._sf()() as db:  # expire stale presence heartbeats
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+            db.execute(delete(StudyPresence).where(StudyPresence.last_seen < cutoff))
+            db.commit()
         stats = {}
         for loc in self._locations.values():
             with self._sf()() as db:

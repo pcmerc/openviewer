@@ -340,3 +340,80 @@ def test_audit_log_append_only_on_postgres(client):
         with pytest.raises(Exception, match="append-only"):
             s.execute(text("DELETE FROM audit_log"))
             s.commit()
+
+
+# ------------------------------------------------------------------ multi-user collaboration
+
+
+def test_concurrent_comments_from_many_users_all_persist(client, study_root):
+    """Many clinicians commenting on the same study at once: nothing is lost."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    dev_login(client)
+    st = first_study(client)
+    url = f"/api/studies/{st['id']}/annotations"
+    users = [f"user{i}" for i in range(8)]
+    per_user = 5
+    errors = []
+
+    def worker(name):
+        try:
+            c = TestClient(client.app, base_url="https://testserver")
+            csrf = dev_login(c, name)
+            for j in range(per_user):
+                r = c.post(url, json={"onset": 10 + j, "text": f"{name}-note-{j}"}, headers={"X-CSRF-Token": csrf})
+                assert r.status_code == 201, r.text
+        except Exception as e:  # pragma: no cover - surfaced below
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(u,)) for u in users]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+
+    dev_login(client)
+    items = client.get(url).json()["items"]
+    app_items = [a for a in items if a["origin"] == "app"]
+    assert len(app_items) == len(users) * per_user
+    assert all(a["writeback_state"] == "written" for a in app_items)
+    lay = (study_root / "icu" / "alpha.lay").read_text("latin-1")
+    for u in users:
+        for j in range(per_user):
+            assert lay.count(f"{u}-note-{j}") == 1
+    # The original file comment survives as well.
+    assert "Recording start (synthetic)" in lay
+
+
+def test_live_presence_and_revision(client):
+    from fastapi.testclient import TestClient
+
+    csrf_a = dev_login(client, "alice")
+    st = first_study(client)
+    live = f"/api/studies/{st['id']}/live"
+    rev0 = client.get(live).json()["annotations_rev"]
+
+    bob = TestClient(client.app, base_url="https://testserver")
+    dev_login(bob, "bob")
+    assert bob.get(live).json()["viewers"] == ["alice"]
+    assert client.get(live).json()["viewers"] == ["bob"]
+
+    client.post(f"/api/studies/{st['id']}/annotations", json={"onset": 3, "text": "x"}, headers={"X-CSRF-Token": csrf_a})
+    assert bob.get(live).json()["annotations_rev"] == rev0 + 1
+
+
+def test_stale_edit_rejected(client):
+    csrf = dev_login(client, "alice")
+    st = first_study(client)
+    a = client.post(f"/api/studies/{st['id']}/annotations", json={"onset": 3, "text": "v1"}, headers={"X-CSRF-Token": csrf}).json()["annotation"]
+    h = {"X-CSRF-Token": csrf}
+    r = client.patch(f"/api/annotations/{a['id']}", json={"text": "v2", "expected_updated_at": a["updated_at"]}, headers=h)
+    assert r.status_code == 200
+    # A second tab still holding v1 tries to edit: conflict, not a silent overwrite.
+    r = client.patch(f"/api/annotations/{a['id']}", json={"text": "v3", "expected_updated_at": a["updated_at"]}, headers=h)
+    assert r.status_code == 409
+    r = client.delete(f"/api/annotations/{a['id']}", params={"expected_updated_at": a["updated_at"]}, headers=h)
+    assert r.status_code == 409

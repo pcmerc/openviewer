@@ -6,12 +6,12 @@ import base64
 import os
 import threading
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -22,7 +22,7 @@ from ..db import get_db
 from ..eeg import MONTAGES, compute_trends, render_window
 from ..layfile import LayError, dat_path_for, read_lay, sanitize_comment_text
 from ..locations import Location
-from ..models import Annotation, Study
+from ..models import Annotation, Study, StudyPresence
 from ..writeback import WritebackError, write_annotations
 
 router = APIRouter(prefix="/api")
@@ -72,6 +72,7 @@ def study_summary(s: Study, loc: Location) -> dict:
         "sampling_rate": s.sampling_rate,
         "channel_count": s.channel_count,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+        "last_growth_at": s.last_growth_at.isoformat() if s.last_growth_at else None,
     }
 
 
@@ -226,6 +227,7 @@ class AnnotationIn(BaseModel):
 
 
 class AnnotationPatch(BaseModel):
+    expected_updated_at: str | None = Field(None, max_length=64)
     onset: float | None = Field(None, ge=0, le=10_000_000)
     duration: float | None = Field(None, ge=0, le=86_400)
     category: str | None = Field(None, max_length=40)
@@ -237,6 +239,57 @@ class AnnotationPatch(BaseModel):
         if v and v not in CATEGORIES:
             raise ValueError("unknown category")
         return v
+
+
+def _bump_rev(db: Session, study_id: str) -> None:
+    # Atomic increment: safe with many app instances writing at once.
+    db.execute(update(Study).where(Study.id == study_id).values(annotations_rev=Study.annotations_rev + 1))
+    db.commit()
+
+
+def _check_version(a: Annotation, expected: str | None) -> None:
+    """Optimistic concurrency: reject changes made against a stale copy."""
+    if expected is None:
+        return
+    cur = a.updated_at
+    if cur is not None and cur.tzinfo is None:
+        cur = cur.replace(tzinfo=timezone.utc)
+    try:
+        exp = datetime.fromisoformat(expected)
+    except ValueError:
+        raise HTTPException(422, "invalid expected_updated_at") from None
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if cur is None or abs((cur - exp).total_seconds()) > 0.0005:
+        raise HTTPException(409, "This comment was changed by someone else. Reload to see the latest version.")
+
+
+PRESENCE_WINDOW = timedelta(seconds=30)
+
+
+@router.get("/studies/{study_id}/live")
+def live_state(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Lightweight poll: comment revision, recording length and who else is viewing."""
+    study, _ = load_study(db, request, p, study_id)
+    now = datetime.now(timezone.utc)
+    row = db.get(StudyPresence, (study.id, p.sub))
+    if row is None:
+        db.add(StudyPresence(study_id=study.id, sub=p.sub, name=p.display, last_seen=now))
+    else:
+        row.last_seen = now
+        row.name = p.display
+    try:
+        db.commit()
+    except Exception:  # concurrent first heartbeat from two tabs
+        db.rollback()
+    viewers = db.scalars(
+        select(StudyPresence).where(StudyPresence.study_id == study.id, StudyPresence.last_seen > now - PRESENCE_WINDOW)
+    ).all()
+    return {
+        "annotations_rev": study.annotations_rev or 0,
+        "duration_seconds": study.duration_seconds,
+        "viewers": sorted({v.name for v in viewers if v.sub != p.sub}),
+    }
 
 
 def _writeback(db: Session, loc: Location, study: Study) -> str | None:
@@ -272,6 +325,7 @@ def create_annotation(
     )
     db.add(a)
     db.commit()
+    _bump_rev(db, study.id)
     audit.record(p.sub, "annotation.create", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"annotation_id": a.id})
     warning = _writeback(db, loc, study)
     db.refresh(a)
@@ -296,6 +350,7 @@ def update_annotation(
     p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
 ):
     a, study, loc = _load_annotation(db, request, p, annotation_id)
+    _check_version(a, body.expected_updated_at)
     before = {"onset": a.onset, "duration": a.duration, "category": a.category}
     if body.onset is not None:
         a.onset = round(body.onset, 3)
@@ -311,6 +366,7 @@ def update_annotation(
     a.updated_at = datetime.now(timezone.utc)
     a.writeback_state = "pending"
     db.commit()
+    _bump_rev(db, study.id)
     audit.record(p.sub, "annotation.update", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"annotation_id": a.id, "before": before})
     warning = _writeback(db, loc, study)
@@ -320,15 +376,17 @@ def update_annotation(
 
 @router.delete("/annotations/{annotation_id}")
 def delete_annotation(
-    annotation_id: str, request: Request,
+    annotation_id: str, request: Request, expected_updated_at: str | None = Query(None, max_length=64),
     p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
 ):
     a, study, loc = _load_annotation(db, request, p, annotation_id)
+    _check_version(a, expected_updated_at)
     a.deleted = True  # soft delete: history is kept for audit
     a.updated_by = p.sub
     a.updated_at = datetime.now(timezone.utc)
     a.writeback_state = "pending"
     db.commit()
+    _bump_rev(db, study.id)
     audit.record(p.sub, "annotation.delete", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"annotation_id": a.id})
     return {"warning": _writeback(db, loc, study)}
 

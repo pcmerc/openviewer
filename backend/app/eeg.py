@@ -215,6 +215,9 @@ def compute_trends(dat_path: str, info: LayInfo, max_columns: int = 1200, epoch_
     spec = {k: [] for k in groups}
     bands = {k: {b: [] for b in BANDS} for k in groups}
     aeeg = {k: {"min": [], "max": []} for k in aeeg_pairs}
+    adr = {k: [] for k in groups}
+    suppression = {k: [] for k in groups}
+    sos_supp = sps.butter(2, [0.5, min(30.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 64 else None
     sos_aeeg = sps.butter(2, [2.0, min(15.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 32 else None
     for t0 in starts:
         raw, _ = read_window(dat_path, info, int(t0 * fs), epoch_n)
@@ -228,10 +231,21 @@ def compute_trends(dat_path: str, info: LayInfo, max_columns: int = 1200, epoch_
                 freqs = f[fmask]
             mean_p = pxx.mean(axis=0)
             spec[name].append(10 * np.log10(mean_p[fmask] + 1e-6))
-            tot = mean_p[fmask].sum() + 1e-12
+            tot = float(mean_p[fmask].sum()) + 1e-12
+            band_abs = {}
             for b, (lo, hi) in BANDS.items():
                 bm = (f >= lo) & (f < hi)
-                bands[name][b].append(float(mean_p[bm].sum() / tot))
+                band_abs[b] = float(mean_p[bm].sum())
+                bands[name][b].append(band_abs[b] / tot)
+            # Alpha/delta ratio: falls with focal or diffuse slowing (e.g. ischemia).
+            adr[name].append(round(band_abs["alpha"] / (band_abs["delta"] + 1e-12), 4))
+            # Suppression ratio: % of 0.5 s segments where every channel stays within ±5 µV.
+            if sos_supp is not None:
+                filt = np.abs(sps.sosfiltfilt(sos_supp, sigs.astype(np.float64), axis=1))
+                seg = max(1, int(0.5 * fs))
+                k = filt.shape[1] // seg
+                peak = filt[:, : k * seg].reshape(filt.shape[0], k, seg).max(axis=(0, 2))
+                suppression[name].append(round(100.0 * float((peak < 5.0).mean()) if k else 0.0, 1))
         if sos_aeeg is not None:
             for name, (p, m) in aeeg_pairs.items():
                 y = np.abs(sps.sosfiltfilt(sos_aeeg, (raw[p] - raw[m]).astype(np.float64)))
@@ -249,4 +263,5 @@ def compute_trends(dat_path: str, info: LayInfo, max_columns: int = 1200, epoch_
         "spectrogram": {k: np.round(np.array(v), 2).tolist() for k, v in spec.items()},
         "band_power": {k: {b: [round(x, 4) for x in vals] for b, vals in v.items()} for k, v in bands.items()},
         "aeeg": aeeg,
+        "ratios": {"adr": adr, "suppression": {k: v for k, v in suppression.items() if v}},
     }

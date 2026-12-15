@@ -25,28 +25,49 @@ CAL = 0.1
 SEIZURE_FIELD = {"T3": 1.0, "F7": 0.7, "T5": 0.7, "C3": 0.6, "F3": 0.3, "Fp1": 0.2, "P3": 0.1, "O1": 0.1}  # µV per integer unit
 
 
+POS = {  # rough scalp x (left -> right), y (front -> back)
+    "Fp1": (-1, 2), "Fp2": (1, 2), "F7": (-2, 1), "F3": (-1, 1), "Fz": (0, 1), "F4": (1, 1), "F8": (2, 1),
+    "T3": (-2, 0), "C3": (-1, 0), "Cz": (0, 0), "C4": (1, 0), "T4": (2, 0),
+    "T5": (-2, -1), "P3": (-1, -1), "Pz": (0, -1), "P4": (1, -1), "T6": (2, -1), "O1": (-1, -2), "O2": (1, -2),
+}
+
+
+def _pink(n: int, rng) -> np.ndarray:
+    f = np.fft.rfftfreq(n)
+    spec = rng.normal(size=f.size) + 1j * rng.normal(size=f.size)
+    spec[1:] /= np.sqrt(f[1:])
+    spec[0] = 0
+    x = np.fft.irfft(spec, n)
+    return x / (x.std() + 1e-12)
+
+
 def synth(fs: int, t0: float, seconds: float, seizure: tuple[float, float], rng) -> np.ndarray:
+    """Spatially smooth background (so bipolar derivations look realistic) plus events."""
     n = int(seconds * fs)
     t = t0 + np.arange(n) / fs
+    # A few latent cortical sources; electrodes see a distance-weighted mix.
+    sources = [((-1.5, 0.5), _pink(n, rng)), ((1.5, 0.5), _pink(n, rng)), ((0, -1.5), _pink(n, rng)), ((0, 1.5), _pink(n, rng))]
+    alpha = np.sin(2 * np.pi * 9.8 * t) * (0.7 + 0.3 * np.sin(2 * np.pi * 0.07 * t))
     out = np.zeros((len(CHANNELS), n))
     for i, ch in enumerate(CHANNELS):
         if ch == "ECG":
-            beats = (np.mod(t, 0.85) < 0.03).astype(float)
-            out[i] = 800 * beats + rng.normal(0, 10, n)
+            beats = np.exp(-((np.mod(t, 0.85) - 0.02) ** 2) / (2 * 0.008 ** 2))
+            out[i] = 600 * beats + rng.normal(0, 8, n)
             continue
-        white = rng.normal(0, 1, n)
-        brown = np.cumsum(white)
-        brown -= np.convolve(brown, np.ones(fs) / fs, mode="same")
-        out[i] = 4 * brown / (np.std(brown) + 1e-9) * 5 + rng.normal(0, 3, n)
-        if ch in ("O1", "O2", "P3", "P4", "Pz"):
-            out[i] += 30 * np.sin(2 * np.pi * 10 * t + i) * (0.6 + 0.4 * np.sin(2 * np.pi * 0.1 * t))
+        x, y = POS[ch]
+        sig = np.zeros(n)
+        for (sx, sy), src in sources:
+            w = np.exp(-((x - sx) ** 2 + (y - sy) ** 2) / 4.0)
+            sig += 12 * w * src
+        sig += 16 * np.exp(-((y + 2) ** 2) / 1.5) * alpha  # posterior dominant rhythm
+        sig += rng.normal(0, 2.0, n)
         s0, s1 = seizure
         mask = (t >= s0) & (t < s1)
         if mask.any() and ch in SEIZURE_FIELD:
             ramp = SEIZURE_FIELD[ch] * np.clip((t - s0) / 10, 0, 1) * mask
             phase = 2 * np.pi * 3 * t
-            spike_wave = 120 * (np.sin(phase) + 0.8 * np.maximum(0, np.sin(phase)) ** 12 * 3)
-            out[i] += ramp * spike_wave
+            sig += ramp * 90 * (np.sin(phase) + 2.4 * np.maximum(0, np.sin(phase)) ** 12)
+        out[i] = sig
     return out
 
 

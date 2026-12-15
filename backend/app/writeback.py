@@ -72,20 +72,36 @@ def _atomic_write(path: str, data: bytes, expected_sha: str) -> None:
         pass  # some network filesystems do not support directory fsync
 
 
+def _load_app_annotations(db: Session, study_id: str) -> list[Annotation]:
+    # populate_existing: refresh objects already in this session so we never act on stale rows.
+    stmt = (
+        select(Annotation)
+        .where(Annotation.study_id == study_id, Annotation.origin == "app")
+        .execution_options(populate_existing=True)
+    )
+    return list(db.scalars(stmt).all())
+
+
 def write_annotations(db: Session, loc: Location, study: Study) -> None:
-    anns = db.scalars(select(Annotation).where(Annotation.study_id == study.id, Annotation.origin == "app")).all()
+    """Serialize the study's current app comments into its .lay file.
+
+    Safe under concurrency: the comment list is read *after* the per-study lock
+    is taken (thread lock + PostgreSQL advisory lock across instances), so the
+    last writer always writes the complete, current set.
+    """
     if not loc.allow_comment_writeback:
-        for a in anns:
+        for a in _load_app_annotations(db, study.id):
             a.writeback_state = "disabled"
         db.commit()
         return
     with study_lock(db, study.id):
+        anns = _load_app_annotations(db, study.id)
         try:
             path = _lay_path(loc, study)
             _, raw = read_lay(path)
             sha = hashlib.sha256(raw).hexdigest()
             remove = {a.file_line for a in anns if a.file_line}
-            live = sorted((a for a in anns if not a.deleted), key=lambda a: a.onset)
+            live = sorted((a for a in anns if not a.deleted), key=lambda a: (a.onset, a.created_at))
             lines = {a.id: LayComment(time=a.onset, duration=a.duration, text=display_text(a)).serialize() for a in live}
             new_raw = replace_comment_lines(raw, remove, [lines[a.id] for a in live])
             if new_raw != raw:
@@ -99,7 +115,7 @@ def write_annotations(db: Session, loc: Location, study: Study) -> None:
             db.commit()
         except Exception as exc:
             db.rollback()
-            for a in anns:
+            for a in _load_app_annotations(db, study.id):
                 if a.writeback_state != "written" or a.deleted:
                     a.writeback_state = "failed"
             db.commit()

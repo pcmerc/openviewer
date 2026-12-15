@@ -84,3 +84,13 @@ def test_trends(study_root):
     right = np.array(t["aeeg"]["right"]["max"])
     sz = (times > 135) & (times < 160)
     assert left[sz].mean() > 1.5 * right[sz].mean()
+
+
+def test_ratio_trends(study_root):
+    info, _ = read_lay(str(study_root / "icu" / "alpha.lay"))
+    t = compute_trends(str(study_root / "icu" / "alpha.dat"), info, max_columns=50)
+    adr = np.array(t["ratios"]["adr"]["left"])
+    times = np.array(t["times"])
+    # Left-sided 3 Hz discharge lowers the left alpha/delta ratio during the seizure.
+    assert adr[(times > 135) & (times < 160)].mean() < adr[times < 100].mean()
+    assert all(0 <= v <= 100 for v in t["ratios"]["suppression"]["left"])

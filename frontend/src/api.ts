@@ -1,0 +1,208 @@
+// Thin, typed client for the OpenViewer API. All requests are same-origin and
+// cookie-authenticated; state-changing requests carry the session CSRF token.
+
+export type Role = "admin" | "dev" | "user";
+
+export interface Me {
+  sub: string;
+  name: string;
+  email: string;
+  roles: Role[];
+  groups: string[];
+  csrf_token: string;
+  idle_timeout_minutes: number;
+}
+
+export interface StudySummary {
+  id: string;
+  location: { id: string; name: string };
+  status: string;
+  patient_name: string;
+  patient_id: string;
+  test_date: string;
+  test_time: string;
+  duration_seconds: number;
+  sampling_rate: number;
+  channel_count: number;
+  updated_at: string | null;
+  last_growth_at: string | null;
+}
+
+export interface StudyDetail extends StudySummary {
+  total_samples: number;
+  patient: { name: string; id: string; sex: string; birth_date: string };
+  channels: string[];
+  montages: { id: string; name: string }[];
+  sample_times: [number, number][];
+  writeback_enabled: boolean;
+  categories: string[];
+  can_annotate: boolean;
+}
+
+export interface Annotation {
+  id: string;
+  origin: "app" | "file";
+  onset: number;
+  duration: number;
+  category: string;
+  text: string;
+  author: string;
+  created_at: string | null;
+  updated_at: string | null;
+  writeback_state: "pending" | "written" | "failed" | "disabled";
+  editable: boolean;
+}
+
+export interface WindowData {
+  labels: string[];
+  start_sample: number;
+  n_samples: number;
+  sampling_rate: number;
+  total_samples: number;
+  decimated: boolean;
+  points: number;
+  channels: Float32Array[];
+}
+
+export interface Trends {
+  duration: number;
+  epoch_seconds: number;
+  times: number[];
+  freqs: number[];
+  spectrogram: Record<string, number[][]>;
+  band_power: Record<string, Record<string, number[]>>;
+  aeeg: Record<string, { min: number[]; max: number[] }>;
+  ratios?: { adr?: Record<string, number[]>; suppression?: Record<string, number[]> };
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+let csrfToken = "";
+export function setCsrfToken(token: string) {
+  csrfToken = token;
+}
+
+type Listener = () => void;
+const unauthorizedListeners = new Set<Listener>();
+export function onUnauthorized(fn: Listener) {
+  unauthorizedListeners.add(fn);
+  return () => {
+    unauthorizedListeners.delete(fn);
+  };
+}
+
+async function request<T>(method: string, url: string, body?: unknown, opts: { background?: boolean; signal?: AbortSignal } = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+  if (opts.background) headers["X-OV-Background"] = "1";
+  const res = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: opts.signal,
+  });
+  if (res.status === 401) {
+    unauthorizedListeners.forEach((fn) => fn());
+  }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      const j = await res.json();
+      if (typeof j.detail === "string") msg = j.detail;
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(res.status, msg);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+function qs(params: Record<string, string | number | boolean | null | undefined>) {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined && v !== "") u.set(k, String(v));
+  return u.toString();
+}
+
+function decodeChannels(b64: string, nCh: number, points: number): Float32Array[] {
+  const bin = atob(b64);
+  const buf = new ArrayBuffer(bin.length);
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const all = new Float32Array(buf);
+  const out: Float32Array[] = [];
+  for (let c = 0; c < nCh; c++) out.push(all.subarray(c * points, (c + 1) * points));
+  return out;
+}
+
+export const api = {
+  authConfig: () => request<{ mode: "cognito" | "dev" | "unconfigured"; idle_timeout_minutes: number }>("GET", "/auth/config"),
+  me: () => request<Me>("GET", "/api/me"),
+  devLogin: (username: string, groups: string[]) => request<void>("POST", "/auth/dev-login", { username, groups }),
+  logout: () => request<{ logout_url: string }>("POST", "/auth/logout"),
+
+  studies: (q: string, location: string, background = false) =>
+    request<{ items: StudySummary[]; total: number; locations: { id: string; name: string }[] }>(
+      "GET",
+      `/api/studies?${qs({ q, location })}`,
+      undefined,
+      { background },
+    ),
+  study: (id: string) => request<StudyDetail>("GET", `/api/studies/${encodeURIComponent(id)}`),
+  trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),
+  async window(
+    id: string,
+    p: { start: number; duration: number; montage: string; lff: number | null; hff: number | null; notch: number | null; max_points: number },
+    signal?: AbortSignal,
+  ): Promise<WindowData> {
+    const raw = await request<Omit<WindowData, "channels"> & { data: string }>(
+      "GET",
+      `/api/studies/${encodeURIComponent(id)}/data?${qs(p)}`,
+      undefined,
+      { signal },
+    );
+    const { data, ...rest } = raw;
+    return { ...rest, channels: decodeChannels(data, raw.labels.length, raw.points) };
+  },
+
+  annotations: (id: string, background = false) =>
+    request<{ items: Annotation[] }>("GET", `/api/studies/${encodeURIComponent(id)}/annotations`, undefined, { background }),
+  createAnnotation: (id: string, a: { onset: number; duration: number; category: string; text: string }) =>
+    request<{ annotation: Annotation; warning: string | null }>("POST", `/api/studies/${encodeURIComponent(id)}/annotations`, a),
+  live: (id: string) =>
+    request<{ annotations_rev: number; duration_seconds: number; viewers: string[] }>("GET", `/api/studies/${encodeURIComponent(id)}/live`, undefined, { background: true }),
+  updateAnnotation: (id: string, a: Partial<{ onset: number; duration: number; category: string; text: string; expected_updated_at: string | null }>) =>
+    request<{ annotation: Annotation; warning: string | null }>("PATCH", `/api/annotations/${encodeURIComponent(id)}`, a),
+  deleteAnnotation: (id: string, expected: string | null) =>
+    request<{ warning: string | null }>("DELETE", `/api/annotations/${encodeURIComponent(id)}?${qs({ expected_updated_at: expected })}`),
+  syncAnnotations: (id: string) => request<{ warning: string | null }>("POST", `/api/studies/${encodeURIComponent(id)}/annotations/sync`),
+
+  adminStatus: () => request<AdminStatus>("GET", "/api/admin/status"),
+  rescan: () => request<void>("POST", "/api/admin/rescan"),
+  audit: (filters: { actor?: string; action?: string; study_id?: string; before_id?: number }) =>
+    request<{ items: AuditEvent[] }>("GET", `/api/admin/audit?${qs(filters)}`),
+};
+
+export interface AdminStatus {
+  scanner: { enabled: boolean; last_run: string | null; last_stats: Record<string, Record<string, number>> };
+  locations: { id: string; name: string; path: string; groups: string[]; allow_comment_writeback: boolean; studies: Record<string, number> }[];
+}
+
+export interface AuditEvent {
+  id: number;
+  at: string;
+  actor: string;
+  actor_name: string;
+  action: string;
+  study_id: string | null;
+  outcome: string;
+  ip: string;
+  detail: Record<string, unknown>;
+}

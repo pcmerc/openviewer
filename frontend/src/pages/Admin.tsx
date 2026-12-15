@@ -1,0 +1,161 @@
+import { HardDrive, RefreshCw, ScrollText } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { api, type AdminStatus, type AuditEvent } from "../api";
+import { useToast } from "../components/ui";
+import { relTime } from "../time";
+
+export default function Admin() {
+  const isAdmin = true;
+  const [tab, setTab] = useState<"status" | "audit">("status");
+  return (
+    <div className="page">
+      <div className="page-inner" style={{ maxWidth: 1200 }}>
+        <h1>{isAdmin ? "Administration" : "System status"}</h1>
+        <div className="tabs" role="tablist">
+          <button className={tab === "status" ? "on" : ""} onClick={() => setTab("status")}>
+            Locations & scanner
+          </button>
+          {isAdmin && (
+            <button className={tab === "audit" ? "on" : ""} onClick={() => setTab("audit")}>
+              Audit log
+            </button>
+          )}
+        </div>
+        {tab === "status" ? <Status isAdmin={isAdmin} /> : <Audit />}
+      </div>
+    </div>
+  );
+}
+
+function Status({ isAdmin }: { isAdmin: boolean }) {
+  const [s, setS] = useState<AdminStatus | null>(null);
+  const toast = useToast();
+  const load = useCallback(() => api.adminStatus().then(setS).catch(() => {}), []);
+  useEffect(() => {
+    load();
+    const iv = setInterval(load, 10000);
+    return () => clearInterval(iv);
+  }, [load]);
+  if (!s) return null;
+  return (
+    <>
+      <div className="card" style={{ padding: 16, display: "flex", alignItems: "center", gap: 14 }}>
+        <RefreshCw size={18} className="faint" />
+        <div style={{ flex: 1 }}>
+          <b>Study scanner</b>
+          <div className="faint" style={{ fontSize: 13 }}>
+            {s.scanner.enabled ? (s.scanner.last_run ? `Last scan ${relTime(s.scanner.last_run)}` : "Waiting for first scan (or another instance is scanning)") : "Disabled on this instance"}
+          </div>
+        </div>
+        {isAdmin && (
+          <button className="btn" onClick={() => api.rescan().then(() => toast("Rescan requested"))}>
+            Rescan now
+          </button>
+        )}
+      </div>
+      <div className="card">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Location</th>
+              <th>Mount path</th>
+              <th>Access groups</th>
+              <th>Comment write-back</th>
+              <th>Studies</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.locations.map((l) => (
+              <tr key={l.id}>
+                <td>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <HardDrive size={15} className="faint" /> <b>{l.name}</b>
+                  </div>
+                  <div className="faint mono" style={{ fontSize: 11 }}>{l.id}</div>
+                </td>
+                <td className="mono" style={{ fontSize: 12 }}>{l.path}</td>
+                <td>
+                  <div className="chips">{l.groups.map((g) => <span key={g} className="badge">{g}</span>)}</div>
+                </td>
+                <td>{l.allow_comment_writeback ? <span className="badge live" style={{ animation: "none" }}>Enabled</span> : <span className="badge">Off</span>}</td>
+                <td className="tnum">
+                  {Object.entries(l.studies).map(([k, v]) => (
+                    <div key={k}>
+                      <span className={k === "error" ? "badge err" : k === "missing" ? "badge warn" : "badge"}>{k}</span> {v}
+                    </div>
+                  ))}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function Audit() {
+  const [items, setItems] = useState<AuditEvent[]>([]);
+  const [action, setAction] = useState("");
+  const [actor, setActor] = useState("");
+  const load = useCallback(
+    (before?: number) =>
+      api.audit({ action, actor, before_id: before }).then((r) => setItems((cur) => (before ? [...cur, ...r.items] : r.items))),
+    [action, actor],
+  );
+  useEffect(() => {
+    load();
+  }, [load]);
+  return (
+    <>
+      <div style={{ display: "flex", gap: 10 }}>
+        <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label="Filter by action">
+          <option value="">All actions</option>
+          {["auth.login", "auth.logout", "study.list", "study.open", "study.view_data", "study.view_trends", "study.access_denied", "annotation.create", "annotation.update", "annotation.delete", "admin.audit_view", "admin.rescan"].map((a) => (
+            <option key={a}>{a}</option>
+          ))}
+        </select>
+        <input className="input" placeholder="User (sub or name)" value={actor} onChange={(e) => setActor(e.target.value)} />
+      </div>
+      <div className="card">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>User</th>
+              <th>Action</th>
+              <th>Outcome</th>
+              <th>Study</th>
+              <th>IP</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((e) => (
+              <tr key={e.id}>
+                <td className="tnum" style={{ whiteSpace: "nowrap" }}>{new Date(e.at).toLocaleString()}</td>
+                <td>{e.actor_name || e.actor}</td>
+                <td className="mono" style={{ fontSize: 12 }}>{e.action}</td>
+                <td>
+                  <span className={e.outcome === "success" ? "badge" : "badge err"}>{e.outcome}</span>
+                </td>
+                <td className="mono faint" style={{ fontSize: 11 }}>{e.study_id?.slice(0, 8) ?? ""}</td>
+                <td className="mono faint" style={{ fontSize: 12 }}>{e.ip}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {items.length === 0 && (
+          <div className="empty">
+            <ScrollText size={28} />
+            No events
+          </div>
+        )}
+      </div>
+      {items.length >= 100 && (
+        <button className="btn" onClick={() => load(items[items.length - 1].id)}>
+          Load older
+        </button>
+      )}
+    </>
+  );
+}

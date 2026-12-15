@@ -58,6 +58,9 @@ class Study(Base):
     dat_size: Mapped[int] = mapped_column(BigInteger, default=0)
     dat_filename: Mapped[str] = mapped_column(String(255), default="")
 
+    # Incremented on every comment change so viewers can cheaply poll for updates.
+    annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
+    last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -108,6 +111,17 @@ class AuditEvent(Base):
     outcome: Mapped[str] = mapped_column(String(16), default="success")
     ip: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class StudyPresence(Base):
+    """Who currently has a study open (heartbeat every few seconds)."""
+
+    __tablename__ = "study_presence"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class LoginRequest(Base):
