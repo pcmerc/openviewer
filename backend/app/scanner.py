@@ -14,6 +14,7 @@ import hashlib
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, text
@@ -23,10 +24,18 @@ from .formats import FormatError, open_recording, reader_for
 from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
 from .models import Annotation, Study, StudyPresence
+from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
 
 log = logging.getLogger("openviewer.scanner")
 
 MAX_DEPTH = 8
+# A study whose comments could not be written to its .lay file is retried at
+# most this often, so a lasting problem (such as file permissions) does not
+# flood the log.
+WRITEBACK_RETRY_SECONDS = 300.0
+# A comment still "pending" this long after its last change was left behind
+# by an interrupted save.
+PENDING_GRACE = timedelta(seconds=60)
 
 
 def _iter_study_files(loc: Location):
@@ -173,6 +182,35 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
     return stats
 
 
+def retry_writebacks(db: Session, loc: Location, last_try: dict[str, float], now: float,
+                     every: float = WRITEBACK_RETRY_SECONDS) -> dict[str, int]:
+    """Write comments that are not yet in their study files, retrying failures.
+
+    ``last_try`` maps study id to the monotonic time of its last attempt.
+    """
+    stats = {"writeback_retried": 0, "writeback_written": 0}
+    if not loc.allow_comment_writeback:
+        return stats
+    pending_before = datetime.now(timezone.utc) - PENDING_GRACE
+    for study_id in studies_awaiting_writeback(db, loc.id, pending_before):
+        # time.monotonic() starts near zero at boot: treat "never tried" as due.
+        prev = last_try.get(study_id)
+        if prev is not None and now - prev < every:
+            continue
+        last_try[study_id] = now
+        study = db.get(Study, study_id)
+        if study is None:
+            continue
+        stats["writeback_retried"] += 1
+        try:
+            write_annotations(db, loc, study)
+        except WritebackError:
+            continue  # logged by write_annotations; tried again after `every`
+        stats["writeback_written"] += 1
+        last_try.pop(study_id, None)
+    return stats
+
+
 class Scanner:
     def __init__(self, session_factory, locations: dict[str, Location], interval: float):
         self._sf = session_factory
@@ -183,6 +221,7 @@ class Scanner:
         self.last_run: datetime | None = None
         self.last_stats: dict[str, dict[str, int]] = {}
         self._wake = threading.Event()
+        self._writeback_tries: dict[str, float] = {}
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="study-scanner", daemon=True)
@@ -206,6 +245,12 @@ class Scanner:
         for loc in self._locations.values():
             with self._sf()() as db:
                 stats[loc.id] = scan_location(db, loc)
+            with self._sf()() as db:
+                try:
+                    stats[loc.id].update(retry_writebacks(db, loc, self._writeback_tries, time.monotonic()))
+                except Exception:  # never let a retry stop the scan of other locations
+                    db.rollback()
+                    log.exception("location %s: comment write-back retry failed", loc.id)
         self.last_stats = stats
         self.last_run = datetime.now(timezone.utc)
 
