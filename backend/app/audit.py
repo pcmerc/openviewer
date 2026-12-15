@@ -35,7 +35,10 @@ def record(
     if coalesce:
         key = (actor, study_id or "", action)
         now = time.monotonic()
-        if now - _recent.get(key, 0.0) < _COALESCE_SECONDS:
+        # time.monotonic() starts near zero at boot: never treat "no previous
+        # event" as a recent one, or a freshly started host drops audit events.
+        last = _recent.get(key)
+        if last is not None and now - last < _COALESCE_SECONDS:
             return
         _recent[key] = now
         if len(_recent) > 50_000:
