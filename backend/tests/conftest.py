@@ -48,9 +48,11 @@ def app_env(tmp_path, study_root, monkeypatch):
     }
     for k, v in env.items():
         monkeypatch.setenv(k, v)
+    from app import audit
     from app.config import get_settings
 
     get_settings.cache_clear()
+    audit._recent.clear()  # coalescing state is per process; isolate tests from each other
     if env["OV_DATABASE_URL"].startswith("postgresql"):
         from sqlalchemy import create_engine, text
 
