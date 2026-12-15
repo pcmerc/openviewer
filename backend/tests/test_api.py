@@ -137,7 +137,11 @@ def test_file_comments_read_only_and_author_only(client):
     mine = client.post(url, json={"onset": 1, "text": "mine"}, headers={"X-CSRF-Token": csrf}).json()["annotation"]
     client.cookies.clear()
     csrf_b = dev_login(client, "bob")
+    # Users cannot overwrite or delete other users' comments, and the UI is told so.
     assert client.patch(f"/api/annotations/{mine['id']}", json={"text": "x"}, headers={"X-CSRF-Token": csrf_b}).status_code == 403
+    assert client.delete(f"/api/annotations/{mine['id']}", headers={"X-CSRF-Token": csrf_b}).status_code == 403
+    theirs = next(a for a in client.get(url).json()["items"] if a["id"] == mine["id"])
+    assert theirs["text"] == "mine" and theirs["editable"] is False
     assert client.post(url, json={"onset": 1, "category": "Bogus"}, headers={"X-CSRF-Token": csrf_b}).status_code == 422
 
 
