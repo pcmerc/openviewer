@@ -8,6 +8,7 @@ export interface ChunkParams {
   notch: number | null;
   chunk: number; // seconds per chunk
   maxPoints: number;
+  rev?: number; // bump to refetch when a saved montage's definition changes
 }
 
 interface Entry {
@@ -27,7 +28,7 @@ const MAX_ENTRIES = 40;
 export function useChunks(studyId: string, p: ChunkParams) {
   const cache = useRef(new Map<string, Entry>());
   const [version, setVersion] = useState(0);
-  const keyBase = `${p.montage}|${p.lff}|${p.hff}|${p.notch}|${p.chunk}|${p.maxPoints}`;
+  const keyBase = `${p.montage}|${p.lff}|${p.hff}|${p.notch}|${p.chunk}|${p.maxPoints}|${p.rev ?? 0}`;
 
   useEffect(() => {
     cache.current.clear();

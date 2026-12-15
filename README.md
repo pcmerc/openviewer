@@ -19,7 +19,8 @@ Many clinicians can review and comment on the same study at the same time.
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment buttons. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
-| Comments | Categories, durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
+| Comments | Categories (a standard list managed by admins), durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
 | Roles | `admin` (audit log, system status, rescan), `user` (review + comment), `dev` (API access to system status only, no Admin page). |
@@ -347,6 +348,5 @@ order, depend on getting sample files to validate against:
   reduction, rhythmicity spectrogram, topographic maps) are not implemented.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.
-* Video synchronization, custom montage editor and shared "standard comments"
-  configuration.
+* Video synchronization.
 * Rate limiting is expected at the ALB / WAF.

@@ -143,6 +143,46 @@ def build_montage(info: Recording, montage: str) -> list[Derivation]:
     return out
 
 
+AVG = "AVG"  # "minus" of a custom derivation referenced to the common average
+
+
+def _channels_by_name(info: Recording) -> dict[str, tuple[str, int]]:
+    by_name: dict[str, tuple[str, int]] = {}
+    for lbl, idx in info.channels:
+        by_name.setdefault(normalize_label(lbl), (lbl, idx))
+    return by_name
+
+
+def build_custom_montage(info: Recording, derivations: list[dict], include_other: bool = True) -> list[Derivation]:
+    """Resolve a saved montage against this recording; derivations it lacks channels for are skipped."""
+    by_name = _channels_by_name(info)
+    out: list[Derivation] = []
+    for d in derivations:
+        plus = by_name.get(d.get("plus") or "")
+        minus_name = d.get("minus")
+        if plus is None:
+            continue
+        if not minus_name:
+            out.append(Derivation(display_label(plus[0]), plus[1], None))
+        elif minus_name == AVG:
+            out.append(Derivation(f"{display_label(plus[0])}-Avg", plus[1], -1))
+        elif (minus := by_name.get(minus_name)) is not None:
+            out.append(Derivation(f"{display_label(plus[0])}-{display_label(minus[0])}", plus[1], minus[1]))
+    if include_other:
+        shown = {d.plus for d in out if d.minus is None}
+        out += [Derivation(display_label(lbl), idx, None) for lbl, idx in info.channels if not is_eeg(lbl) and idx not in shown]
+    return out
+
+
+def montage_as_names(info: Recording, derivs: list[Derivation]) -> list[dict]:
+    """Express derivations by channel name, as the montage editor stores them."""
+    name_of = {idx: normalize_label(lbl) for lbl, idx in info.channels}
+    return [
+        {"plus": name_of[d.plus], "minus": None if d.minus is None else AVG if d.minus == -1 else name_of[d.minus]}
+        for d in derivs
+    ]
+
+
 def apply_montage(info: Recording, data: np.ndarray, derivs: list[Derivation]) -> np.ndarray:
     if any(d.minus == -1 for d in derivs):
         eeg_idx = [idx for lbl, idx in info.channels if is_scalp(lbl)]
@@ -212,14 +252,16 @@ def render_window(
     info: Recording,
     start_s: float,
     duration_s: float,
-    montage: str,
+    montage: str | list[Derivation],
     lff: float | None,
     hff: float | None,
     notch: float | None,
     max_points: int,
 ) -> Window:
     fs = info.sampling_rate
-    derivs = build_montage(info, montage)
+    derivs = montage if isinstance(montage, list) else build_montage(info, montage)
+    if not derivs:
+        raise ValueError("montage has no channels in this recording")
     pad = int(round(filter_padding_seconds(lff) * fs)) if (lff or hff or notch) else 0
     start = int(round(start_s * fs))
     n = int(round(duration_s * fs))

@@ -7,10 +7,9 @@ import os
 import threading
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
@@ -18,17 +17,18 @@ from .. import audit
 from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_roles
 from ..config import get_settings
 from ..db import get_db
-from ..eeg import MONTAGES, available_montages, compute_trends, render_window
+from ..eeg import (
+    MONTAGES, available_montages, build_custom_montage, build_montage, compute_trends, display_label, is_eeg,
+    montage_as_names, normalize_label, render_window,
+)
 from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, Study, StudyPresence
 from ..writeback import WritebackError, write_annotations
+from .montages import current_categories, find_montage, montage_out, visible_montages
 
 router = APIRouter(prefix="/api")
-
-CATEGORIES = ["Possible seizure", "Seizure", "Spike", "Sharp wave", "Artifact", "Event", "Note"]
-
 
 def _locations(request: Request) -> dict[str, Location]:
     return request.app.state.locations
@@ -122,10 +122,17 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
         "format": rec.format_id,
         "patient": {"name": study.patient_name, "id": pt.id, "sex": pt.sex, "birth_date": pt.birth_date},
         "channels": [lbl for lbl, _ in rec.channels],
-        "montages": [{"id": k, "name": MONTAGES[k]} for k in available_montages(rec)],
+        "montages": [{"id": k, "name": MONTAGES[k], "custom": False} for k in available_montages(rec)] + [
+            {"id": m["id"], "name": m["name"], "custom": True, "shared": m["shared"], "editable": m["editable"]}
+            for m in (montage_out(cm, p) for cm in visible_montages(db, p))
+            # Offer a saved montage only if some of its EEG derivations exist in this recording.
+            if build_custom_montage(rec, m["derivations"], include_other=False)
+        ],
+        # Channels by the names the montage editor uses (e.g. "FP1", "T3", "ECG").
+        "electrodes": [{"name": normalize_label(lbl), "label": display_label(lbl), "eeg": is_eeg(lbl)} for lbl, _ in rec.channels],
         "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
         "writeback_enabled": writeback_enabled(loc, study),
-        "categories": CATEGORIES,
+        "categories": current_categories(db),
         "can_annotate": bool(p.roles & {ROLE_USER, ROLE_ADMIN}),
     }
 
@@ -136,7 +143,7 @@ def get_data(
     request: Request,
     start: float = Query(0.0, ge=0),
     duration: float = Query(10.0, gt=0),
-    montage: Literal["referential", "average", "double_banana", "transverse", "reduced"] = "referential",
+    montage: str = Query("referential", max_length=48),
     lff: float | None = Query(None, gt=0, le=100),
     hff: float | None = Query(None, gt=0, le=1000),
     notch: int | None = Query(None),
@@ -155,7 +162,10 @@ def get_data(
     # Bound work per request regardless of what the file header claims.
     if duration * rec.sampling_rate * max(1, rec.waveform_count) > 50_000_000:
         raise HTTPException(422, "requested window too large for this recording; use a shorter timebase")
-    w = render_window(rec, start, duration, montage, lff, hff, notch, max_points)
+    try:
+        w = render_window(rec, start, duration, _resolve_montage(db, p, rec, montage), lff, hff, notch, max_points)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
     return {
         "labels": w.labels,
@@ -168,6 +178,33 @@ def get_data(
         "encoding": "float32-le-base64",
         "data": base64.b64encode(w.data.astype("<f4").tobytes()).decode(),
     }
+
+
+def _resolve_montage(db: Session, p: Principal, rec: Recording, montage: str):
+    if montage in MONTAGES:
+        return montage
+    m = find_montage(db, p, montage)
+    if m is None:
+        raise HTTPException(422, "unknown montage")
+    return build_custom_montage(rec, m.derivations, m.include_other)
+
+
+@router.get("/studies/{study_id}/montages/{montage_id}")
+def montage_derivations(study_id: str, montage_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """A montage's derivations by channel name, as a starting point in the montage editor."""
+    study, loc = load_study(db, request, p, study_id)
+    if montage_id in MONTAGES:
+        rec = _open_files(study, loc)
+        try:
+            derivs = build_montage(rec, montage_id)
+        except ValueError:
+            raise HTTPException(422, "unknown montage") from None
+        # Non-EEG channels are added by "include other channels", not listed.
+        return {"derivations": [d for d in montage_as_names(rec, derivs) if is_eeg(d["plus"])], "include_other": True}
+    m = find_montage(db, p, montage_id)
+    if m is None:
+        raise HTTPException(404, "montage not found")
+    return {"derivations": m.derivations, "include_other": m.include_other}
 
 
 _trend_cache: OrderedDict[tuple, dict] = OrderedDict()
@@ -217,13 +254,6 @@ class AnnotationIn(BaseModel):
     category: str = Field("", max_length=40)
     text: str = Field("", max_length=2000)
 
-    @field_validator("category")
-    @classmethod
-    def _cat(cls, v: str) -> str:
-        if v and v not in CATEGORIES:
-            raise ValueError("unknown category")
-        return v
-
 
 class AnnotationPatch(BaseModel):
     expected_updated_at: str | None = Field(None, max_length=64)
@@ -232,12 +262,11 @@ class AnnotationPatch(BaseModel):
     category: str | None = Field(None, max_length=40)
     text: str | None = Field(None, max_length=2000)
 
-    @field_validator("category")
-    @classmethod
-    def _cat(cls, v: str | None) -> str | None:
-        if v and v not in CATEGORIES:
-            raise ValueError("unknown category")
-        return v
+
+def _check_category(db: Session, category: str | None, current: str = "") -> None:
+    # A comment may keep a category that has since been removed from the list.
+    if category and category != current and category not in current_categories(db):
+        raise HTTPException(422, "unknown category")
 
 
 def _bump_rev(db: Session, study_id: str) -> None:
@@ -325,6 +354,7 @@ def create_annotation(
     p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
 ):
     study, loc = load_study(db, request, p, study_id)
+    _check_category(db, body.category)
     s = get_settings()
     text = sanitize_comment_text(body.text, s.annotation_text_max)
     if not text and not body.category:
@@ -361,6 +391,7 @@ def update_annotation(
 ):
     a, study, loc = _load_annotation(db, request, p, annotation_id)
     _check_version(a, body.expected_updated_at)
+    _check_category(db, body.category, a.category)
     before = {"onset": a.onset, "duration": a.duration, "category": a.category}
     if body.onset is not None:
         a.onset = round(body.onset, 3)

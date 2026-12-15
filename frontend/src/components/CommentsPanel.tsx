@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type ApiError, type StudyDetail } from "../api";
 import { usePrefs } from "../prefs";
 import { fmtTime } from "../time";
-import { CATEGORY_COLORS, commentColor, useToast } from "./ui";
+import { categoryColor, commentColor, useToast } from "./ui";
 
 export default function CommentsPanel({
   study,
@@ -176,7 +176,7 @@ export default function CommentsPanel({
               <button
                 key={c}
                 className={`chip ${category === c ? "on" : ""}`}
-                style={category === c ? { background: CATEGORY_COLORS[c] + "26", color: CATEGORY_COLORS[c] } : undefined}
+                style={category === c ? { background: categoryColor(c) + "26", color: categoryColor(c) } : undefined}
                 onClick={() => setCategory(category === c ? "" : c)}
               >
                 {c}

@@ -33,7 +33,8 @@ export interface StudyDetail extends StudySummary {
   format: string;
   patient: { name: string; id: string; sex: string; birth_date: string };
   channels: string[];
-  montages: { id: string; name: string }[];
+  montages: { id: string; name: string; custom: boolean; shared?: boolean; editable?: boolean }[];
+  electrodes: { name: string; label: string; eeg: boolean }[];
   sample_times: [number, number][];
   writeback_enabled: boolean;
   categories: string[];
@@ -53,6 +54,24 @@ export interface Annotation {
   writeback_state: "pending" | "written" | "failed" | "disabled";
   editable: boolean;
 }
+
+/** One line of a montage, by channel name: minus null = as recorded, "AVG" = common average. */
+export interface DerivationDef {
+  plus: string;
+  minus: string | null;
+}
+
+export interface CustomMontage {
+  id: string;
+  name: string;
+  derivations: DerivationDef[];
+  include_other: boolean;
+  shared: boolean;
+  owner_name: string;
+  editable: boolean;
+}
+
+export type MontageInput = Pick<CustomMontage, "name" | "derivations" | "include_other" | "shared">;
 
 export interface WindowData {
   labels: string[];
@@ -117,6 +136,8 @@ async function request<T>(method: string, url: string, body?: unknown, opts: { b
     try {
       const j = await res.json();
       if (typeof j.detail === "string") msg = j.detail;
+      // Validation errors: show the first message ("Value error, ..." from the server's checks).
+      else if (Array.isArray(j.detail) && j.detail[0]?.msg) msg = String(j.detail[0].msg).replace(/^Value error, /, "");
     } catch {
       /* ignore */
     }
@@ -194,6 +215,17 @@ export const api = {
     request<{ warning: string | null }>("DELETE", `/api/annotations/${encodeURIComponent(id)}?${qs({ expected_updated_at: expected })}`),
   syncAnnotations: (id: string) => request<{ warning: string | null }>("POST", `/api/studies/${encodeURIComponent(id)}/annotations/sync`),
 
+  montages: () => request<{ items: CustomMontage[] }>("GET", "/api/montages"),
+  montageDerivations: (studyId: string, montageId: string) =>
+    request<{ derivations: DerivationDef[]; include_other: boolean }>(
+      "GET",
+      `/api/studies/${encodeURIComponent(studyId)}/montages/${encodeURIComponent(montageId)}`,
+    ),
+  createMontage: (m: MontageInput) => request<CustomMontage>("POST", "/api/montages", m),
+  updateMontage: (id: string, m: MontageInput) => request<CustomMontage>("PUT", `/api/montages/${encodeURIComponent(id)}`, m),
+  deleteMontage: (id: string) => request<{ ok: boolean }>("DELETE", `/api/montages/${encodeURIComponent(id)}`),
+  categories: () => request<{ items: string[] }>("GET", "/api/categories"),
+  saveCategories: (items: string[]) => request<{ items: string[] }>("PUT", "/api/admin/categories", { items }),
   adminStatus: () => request<AdminStatus>("GET", "/api/admin/status"),
   adminProblems: () => request<{ items: ProblemStudy[]; total: number }>("GET", "/api/admin/problems"),
   rescan: () => request<void>("POST", "/api/admin/rescan"),

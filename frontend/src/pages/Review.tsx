@@ -1,5 +1,5 @@
 import {
-  ArrowLeft, BarChart3, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Eye, EyeOff, Keyboard, MessageSquare, Pause, Play, Rows3,
+  ArrowLeft, BarChart3, Blocks, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Eye, EyeOff, Keyboard, MessageSquare, Pause, Play, Rows3,
   StepBack, StepForward, Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -7,6 +7,7 @@ import { api, type Annotation, type StudyDetail, type Trends } from "../api";
 import ChannelsPanel from "../components/ChannelsPanel";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView } from "../components/EegCanvas";
+import MontageEditor from "../components/MontageEditor";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
 import { Ctl, initials, maskName } from "../components/ui";
@@ -31,6 +32,8 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [labels, setLabels] = useState<string[]>([]);
   const [showChannels, setShowChannels] = useState(false);
   const [goto, setGoto] = useState<string | null>(null);
+  const [editMontage, setEditMontage] = useState(false);
+  const [montageRev, setMontageRev] = useState(0);
 
   const duration = study ? study.duration_seconds : 0;
   const tb = prefs.timebase;
@@ -87,7 +90,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const montage = study?.montages.some((m) => m.id === prefs.montage) ? prefs.montage : study?.montages[0]?.id ?? "referential";
 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
-  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints });
+  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
+
+  // After saving or deleting a montage: refresh the study's montage list and redraw.
+  const montagesChanged = (selectId?: string) => {
+    api.study(id).then((s) => setStudy((cur) => (cur ? { ...cur, montages: s.montages } : s))).catch(() => {});
+    if (selectId) setPrefs({ montage: selectId });
+    setMontageRev((r) => r + 1);
+    setEditMontage(false);
+  };
 
   // Prefetch neighbours.
   useEffect(() => {
@@ -287,7 +298,19 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         </div>
         <Ctl label="Speed" value={prefs.playbackSpeed} options={SPEEDS} onChange={(v) => setPrefs({ playbackSpeed: v })} format={(v) => `${v}×`} />
         <div className="sep" />
-        <Ctl label="Montage" value={montage} options={montages.map((m) => m.id)} onChange={(v) => setPrefs({ montage: v })} format={(v) => montages.find((m) => m.id === v)?.name ?? v} />
+        <Ctl
+          label="Montage"
+          value={montage}
+          options={montages.map((m) => m.id)}
+          onChange={(v) => setPrefs({ montage: v })}
+          format={(v) => {
+            const m = montages.find((x) => x.id === v);
+            return m ? (m.custom ? `${m.name} · ${m.shared ? "shared" : "mine"}` : m.name) : v;
+          }}
+        />
+        <button className="btn icon sm" title="Montage editor: build or change a montage" aria-label="Montage editor" disabled={!study.can_annotate} onClick={() => setEditMontage(true)}>
+          <Blocks size={15} />
+        </button>
         <div className="anchor">
           <button
             className={`btn sm ${showChannels ? "active" : ""}`}
@@ -329,6 +352,16 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           <Keyboard size={16} />
         </span>
       </div>
+
+      {editMontage && (
+        <MontageEditor
+          study={study}
+          montageId={montage}
+          onSaved={(mid) => montagesChanged(mid)}
+          onDeleted={() => montagesChanged(study.montages.find((m) => !m.custom)?.id)}
+          onClose={() => setEditMontage(false)}
+        />
+      )}
 
       <div className="review-body">
         <div className="review-center">
