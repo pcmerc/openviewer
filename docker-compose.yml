@@ -17,6 +17,7 @@ services:
     environment:
       OV_ENVIRONMENT: development
       OV_DEV_AUTH_ENABLED: "true"
+      OV_AUTO_MIGRATE: "true"
       OV_COOKIE_SECURE: "false"
       OV_PUBLIC_BASE_URL: http://127.0.0.1:8000
       OV_DATABASE_URL: postgresql+psycopg://openviewer:openviewer-dev-only@db/openviewer

@@ -122,6 +122,34 @@ your locations returns 404, and the attempt is audited.
   rewrite it.
 * Set `FORWARDED_ALLOW_IPS` to the ALB subnets so audit IPs are correct.
 
+### Database migrations
+
+The schema is managed with Alembic (`backend/app/migrations`, shipped in the
+image). The app never changes the schema in production: at startup it checks
+that the database is at the latest revision and refuses to start if it is not.
+Apply migrations as a deploy step before rolling out new tasks, for example as
+a one-off ECS task using the same image and secrets:
+
+```bash
+alembic upgrade head
+```
+
+The container's working directory already holds `alembic.ini`, and the
+database URL comes from `OV_DATABASE_URL`. To review the SQL before running it
+(e.g. for change control), render it without connecting:
+
+```bash
+alembic upgrade head --sql
+```
+
+Downgrading the initial revision is refused, because it would drop the audit
+log. Development and docker compose set `OV_AUTO_MIGRATE=true`, which applies
+migrations at startup under a PostgreSQL advisory lock so concurrent replicas
+cannot race. After changing `models.py`, generate a revision with
+`alembic revision --autogenerate -m "..."` from `backend/`, review it, and run
+the tests: `test_migrations_match_models` fails if models and migrations
+disagree.
+
 ## Local development
 
 ```bash
@@ -162,8 +190,6 @@ depend on getting sample files to validate against:
 
 ## Known gaps / next steps
 
-* Database migrations (Alembic) before the first production deploy; the
-  schema is currently created on startup.
 * Persyst's proprietary analytics (spike / seizure detection, artifact
   reduction, rhythmicity spectrogram, topographic maps) are not implemented.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not

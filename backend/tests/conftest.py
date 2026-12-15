@@ -40,6 +40,7 @@ def app_env(tmp_path, study_root, monkeypatch):
         "OV_DATABASE_URL": os.environ.get("OV_TEST_DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}"),
         "OV_LOCATIONS_FILE": str(loc_file),
         "OV_SCANNER_ENABLED": "false",
+        "OV_AUTO_MIGRATE": "true",
         "OV_PUBLIC_BASE_URL": "https://testserver",
         "OV_ADMIN_GROUPS": '["ov-admin"]',
         "OV_DEV_GROUPS": '["ov-dev"]',
@@ -51,12 +52,15 @@ def app_env(tmp_path, study_root, monkeypatch):
 
     get_settings.cache_clear()
     if env["OV_DATABASE_URL"].startswith("postgresql"):
-        from sqlalchemy import create_engine
+        from sqlalchemy import create_engine, text
 
         from app.models import Base
 
         eng = create_engine(env["OV_DATABASE_URL"])
         Base.metadata.drop_all(eng)  # DROP is allowed; the audit trigger blocks UPDATE/DELETE/TRUNCATE
+        with eng.begin() as conn:
+            conn.execute(text("DROP TABLE IF EXISTS alembic_version"))
+            conn.execute(text("DROP FUNCTION IF EXISTS audit_log_append_only() CASCADE"))
         eng.dispose()
     yield env
     get_settings.cache_clear()

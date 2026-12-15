@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     environment: Literal["production", "staging", "development", "test"] = "production"
 
     database_url: str = "postgresql+psycopg://openviewer@localhost/openviewer"
+    # Apply database migrations at startup. Off in production: run
+    # "alembic upgrade head" as a deploy step so schema changes are deliberate.
+    auto_migrate: bool = False
     locations_file: str = "/etc/openviewer/locations.yaml"
 
     # Public base URL of the app (used to build the OIDC redirect URI).

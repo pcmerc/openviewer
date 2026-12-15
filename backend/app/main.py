@@ -33,7 +33,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         dbmod.init_engine(settings.database_url)
-        dbmod.create_schema()
+        dbmod.ensure_schema(settings.auto_migrate)
         app.state.locations = load_locations(settings.locations_file)
         app.state.scanner = None
         run = settings.scanner_enabled if start_scanner is None else start_scanner
