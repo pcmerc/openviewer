@@ -1,4 +1,4 @@
-"""EDF, EDF+ (incl. annotations) and BioSemi BDF / BDF+.
+"""EDF, EDF+ (incl. annotations) and BDF / BDF+ (24-bit EDF).
 
 Specification: https://www.edfplus.info/specs/ (EDF+ is a superset of EDF;
 BDF is the same layout with 24-bit samples).
@@ -63,6 +63,7 @@ class EdfRecording(Recording):
             h = fh.read(256)
             if len(h) < 256:
                 raise FormatError("file too short")
+            # BDF files are identified by this fixed signature in the version field.
             self.bdf = h[0] == 0xFF and h[1:8] == b"BIOSEMI"
             if not self.bdf and h[0:8].strip() != b"0":
                 raise FormatError("not an EDF/BDF file")

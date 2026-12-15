@@ -10,7 +10,7 @@ from .lay import open_lay
 
 READERS: list[Reader] = [
     Reader("lay-dat", "LAY/DAT (.lay + .dat)", (".lay",), open_lay),
-    Reader("edf", "EDF / EDF+ / BioSemi BDF", (".edf", ".bdf"), open_edf),
+    Reader("edf", "EDF / EDF+ / BDF", (".edf", ".bdf"), open_edf),
 ]
 _BY_EXT = {ext: r for r in READERS for ext in r.extensions}
 
