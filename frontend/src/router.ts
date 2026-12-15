@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 export type Route =
   | { name: "studies" }
   | { name: "review"; id: string; t?: number }
+  | { name: "report"; id: string }
   | { name: "settings" }
   | { name: "admin" };
 
@@ -13,6 +14,8 @@ export function parse(path: string, search = ""): Route {
     const t = Number(new URLSearchParams(search).get("t"));
     return { name: "review", id: m[1], t: Number.isFinite(t) && t > 0 ? t : undefined };
   }
+  const r = /^\/report\/([0-9a-f-]{36})\/?$/.exec(path);
+  if (r) return { name: "report", id: r[1] };
   if (path === "/settings") return { name: "settings" };
   if (path === "/admin") return { name: "admin" };
   return { name: "studies" };

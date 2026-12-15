@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, onUnauthorized, setCsrfToken, type Me } from "./api";
 import { initials, ToastProvider } from "./components/ui";
 import Admin from "./pages/Admin";
+import Report from "./pages/Report";
 import Login from "./pages/Login";
 import Review from "./pages/Review";
 import Settings from "./pages/Settings";
@@ -119,7 +120,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           OpenViewer
         </div>
         <nav className="nav">
-          <button className={route.name === "studies" || route.name === "review" ? "active" : ""} onClick={() => navigate("/")}>
+          <button className={route.name === "studies" || route.name === "review" || route.name === "report" ? "active" : ""} onClick={() => navigate("/")}>
             <LayoutList size={16} /> Studies
           </button>
           {isAdmin && (
@@ -146,6 +147,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       <main className="main">
         {route.name === "studies" && <Studies />}
         {route.name === "review" && <Review key={route.id} id={route.id} initialTime={route.t} />}
+        {route.name === "report" && <Report key={route.id} id={route.id} />}
         {route.name === "settings" && <Settings me={me} />}
         {route.name === "admin" && (isAdmin ? <Admin /> : <Studies />)}
       </main>

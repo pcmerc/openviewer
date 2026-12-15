@@ -59,6 +59,17 @@ export interface StudyDetail extends StudySummary {
   writeback_enabled: boolean;
   categories: string[];
   can_annotate: boolean;
+  export_max_seconds: number;
+}
+
+export interface StudyReport extends StudySummary {
+  format: string;
+  patient: { name: string; id: string; sex: string; birth_date: string };
+  channels: string[];
+  sample_times: [number, number][];
+  annotations: Annotation[];
+  generated_at: string;
+  generated_by: string;
 }
 
 export interface Annotation {
@@ -206,6 +217,10 @@ export const api = {
       undefined,
       { background },
     ),
+  report: (id: string) => request<StudyReport>("GET", `/api/studies/${encodeURIComponent(id)}/report`),
+  /** URL of an EDF+ export; a plain link, so the browser streams the download. */
+  exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>
+    `/api/studies/${encodeURIComponent(id)}/export.edf?${qs({ start: o.start.toFixed(3), duration: o.duration.toFixed(3), anonymize: o.anonymize, comments: o.comments })}`,
   setReview: (id: string, state: ReviewState) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/review`, { state }),
   study: (id: string) => request<StudyDetail>("GET", `/api/studies/${encodeURIComponent(id)}`),
   trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),

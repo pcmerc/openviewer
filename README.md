@@ -22,6 +22,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
 | Comments | Categories (a standard list managed by admins), durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Reports and export | Printable study report (patient and recording details, review state, all comments) from the study list or the review screen. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
 | Roles | `admin` (audit log, system status, rescan), `user` (review + comment), `dev` (API access to system status only, no Admin page). |
@@ -173,12 +174,16 @@ two different locations are not followed.
 ## HIPAA-relevant controls
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
-  row per user and study every 5 min), comment changes and admin actions. A
+  row per user and study every 5 min), report views, EDF exports (range and
+  whether they were anonymized), comment changes and admin actions. A
   database trigger makes the table append-only. Stream it to CloudWatch / S3
   Object Lock for long-term retention.
 * Automatic logoff after 15 minutes of inactivity, enforced on the server,
   with a 60-second warning in the UI. Background polling does not keep a
   session alive.
+* EDF exports are anonymized unless the user unticks it: patient name, MRN,
+  birth date and recording date are replaced as EDF+ prescribes. Comment
+  text is exported as written. Download file names carry only a study id.
 * No PHI in application logs: query strings and file paths are never logged,
   and errors carry no file content.
 * `Cache-Control: no-store` on all API responses, a strict CSP

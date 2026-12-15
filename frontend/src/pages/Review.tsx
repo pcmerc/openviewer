@@ -1,10 +1,11 @@
 import {
-  ArrowLeft, BarChart3, Blocks, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Eye, EyeOff, Keyboard, MessageSquare, Pause, Play, Rows3,
-  StepBack, StepForward, Users,
+  ArrowLeft, BarChart3, Blocks, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, EyeOff, FileText, Keyboard, MessageSquare,
+  Pause, Play, Rows3, StepBack, StepForward, Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
 import ChannelsPanel from "../components/ChannelsPanel";
+import ExportDialog from "../components/ExportDialog";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
@@ -33,6 +34,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [showChannels, setShowChannels] = useState(false);
   const [goto, setGoto] = useState<string | null>(null);
   const [editMontage, setEditMontage] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [montageRev, setMontageRev] = useState(0);
   const toast = useToast();
   const setReview = (state: ReviewState) =>
@@ -295,6 +297,12 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             <span className="faint">{prefs.timeFormat === "clock" ? "clock time" : "elapsed"}</span>
           </form>
         )}
+        <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
+          <FileText size={17} />
+        </button>
+        <button className="btn icon" title="Export EDF+" aria-label="Export EDF+" disabled={!study.can_annotate} onClick={() => setExporting(true)}>
+          <Download size={17} />
+        </button>
         <button className={`btn icon ${prefs.showTrends ? "active" : ""}`} title="Trends" aria-label="Toggle trends" onClick={() => setPrefs({ showTrends: !prefs.showTrends })}>
           <BarChart3 size={17} />
         </button>
@@ -373,6 +381,10 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           <Keyboard size={16} />
         </span>
       </div>
+
+      {exporting && (
+        <ExportDialog study={study} t={t} tb={tb} duration={duration} timeFormat={prefs.timeFormat} onClose={() => setExporting(false)} />
+      )}
 
       {editMontage && (
         <MontageEditor

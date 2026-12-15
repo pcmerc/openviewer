@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
@@ -22,11 +23,12 @@ from ..eeg import (
     MONTAGES, available_montages, build_custom_montage, build_montage, compute_trends, display_label, is_eeg,
     montage_as_names, normalize_label, render_window,
 )
+from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, Study, StudyPresence
-from ..writeback import WritebackError, write_annotations
+from ..writeback import WritebackError, display_text, write_annotations
 from .montages import current_categories, find_montage, montage_out, visible_montages
 
 router = APIRouter(prefix="/api")
@@ -227,6 +229,7 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
         "writeback_enabled": writeback_enabled(loc, study),
         "categories": current_categories(db),
         "can_annotate": bool(p.roles & {ROLE_USER, ROLE_ADMIN}),
+        "export_max_seconds": get_settings().max_export_seconds,
     }
 
 
@@ -298,6 +301,68 @@ def montage_derivations(study_id: str, montage_id: str, request: Request, p: Pri
     if m is None:
         raise HTTPException(404, "montage not found")
     return {"derivations": m.derivations, "include_other": m.include_other}
+
+
+def _live_annotations(db: Session, study_id: str) -> list[Annotation]:
+    return list(db.scalars(
+        select(Annotation).where(Annotation.study_id == study_id, Annotation.deleted.is_(False)).order_by(Annotation.onset)
+    ))
+
+
+@router.get("/studies/{study_id}/export.edf")
+def export_segment(
+    study_id: str,
+    request: Request,
+    start: float = Query(0.0, ge=0),
+    duration: float = Query(..., gt=0),
+    anonymize: bool = True,
+    comments: bool = True,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    """A segment as EDF+, as recorded (no montage or filters), for teaching or sharing.
+
+    Anonymized by default. Comment text is exported as written, so it is
+    optional: free text can identify a patient.
+    """
+    if duration > get_settings().max_export_seconds:
+        raise HTTPException(422, f"export at most {get_settings().max_export_seconds:g} seconds at a time")
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    notes = [ExportComment(a.onset, a.duration, display_text(a)) for a in _live_annotations(db, study.id)] if comments else []
+    try:
+        chunks, size = export_edf(rec, start, duration, notes, anonymize)
+    except ExportError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit.record(p.sub, "study.export", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"format": "edf", "start": start, "duration": duration, "anonymized": anonymize, "comments": comments})
+    # The file name never contains the patient's name.
+    name = f"openviewer-{study.id[:8]}-{int(start)}s.edf"
+    return StreamingResponse(chunks, media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{name}"',
+        "Content-Length": str(size),
+        "Cache-Control": "no-store",
+    })
+
+
+@router.get("/studies/{study_id}/report")
+def study_report(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Everything the printable study report shows, in one audited request."""
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    pt = rec.patient
+    audit.record(p.sub, "study.report", actor_name=p.display, study_id=study.id, ip=p.ip)
+    return {
+        **study_summary(study, loc),
+        "duration_seconds": rec.sample_count() / rec.sampling_rate,
+        "format": rec.format_id,
+        "patient": {"name": study.patient_name, "id": pt.id, "sex": pt.sex, "birth_date": pt.birth_date},
+        "channels": [display_label(lbl) for lbl, _ in rec.channels],
+        "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
+        "annotations": [annotation_out(a, p) for a in _live_annotations(db, study.id)],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_by": p.display,
+    }
 
 
 _trend_cache: OrderedDict[tuple, dict] = OrderedDict()

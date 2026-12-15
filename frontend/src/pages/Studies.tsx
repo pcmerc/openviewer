@@ -1,4 +1,4 @@
-import { ArrowRight, Brain, CheckCircle2, Clock, FolderOpen, MessageSquare, RefreshCw, Search } from "lucide-react";
+import { ArrowRight, Brain, CheckCircle2, Clock, FileText, FolderOpen, MessageSquare, RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type Annotation, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
@@ -264,6 +264,9 @@ function StudyDetailPane({ study, canReview, onChange }: { study: StudySummary; 
             )}
           </div>
         </div>
+        <button className="btn" disabled={study.status !== "ok"} title="Printable study report" onClick={() => navigate(`/report/${study.id}`)}>
+          <FileText size={16} /> Report
+        </button>
         <button className="btn primary" disabled={study.status !== "ok"} onClick={() => navigate(`/review/${study.id}`)}>
           Open review <ArrowRight size={16} />
         </button>

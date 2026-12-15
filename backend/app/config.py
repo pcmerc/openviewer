@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     # ---- Limits ----
     max_window_seconds: float = 120.0
     max_points_per_channel: int = 20000
+    max_export_seconds: float = 7200.0  # longest segment one EDF export may contain
     annotation_text_max: int = 500
 
     static_dir: str = ""  # built frontend; empty disables static serving
