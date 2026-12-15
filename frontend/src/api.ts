@@ -144,7 +144,14 @@ function decodeChannels(b64: string, nCh: number, points: number): Float32Array[
 }
 
 export const api = {
-  authConfig: () => request<{ mode: "cognito" | "dev" | "unconfigured"; idle_timeout_minutes: number }>("GET", "/auth/config"),
+  authConfig: () =>
+    request<{
+      mode: "sso" | "dev" | "unconfigured";
+      providers: { id: string; label: string; login_path: string }[];
+      idle_timeout_minutes: number;
+    }>("GET", "/auth/config"),
+  jwtExchange: (token: string, state: string) =>
+    request<{ return_to: string }>("POST", "/auth/jwt/exchange", { token, state }),
   me: () => request<Me>("GET", "/api/me"),
   devLogin: (username: string, groups: string[]) => request<void>("POST", "/auth/dev-login", { username, groups }),
   logout: () => request<{ logout_url: string }>("POST", "/auth/logout"),

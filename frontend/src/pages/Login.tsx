@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 
 export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void; expired: boolean }) {
-  const [mode, setMode] = useState<"cognito" | "dev" | "unconfigured" | null>(null);
+  const [mode, setMode] = useState<"sso" | "dev" | "unconfigured" | null>(null);
+  const [providers, setProviders] = useState<{ id: string; label: string; login_path: string }[]>([]);
   const [user, setUser] = useState("clinician");
   const [groups, setGroups] = useState("openviewer-user, eeg-icu");
   const [err, setErr] = useState("");
@@ -11,12 +12,19 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
   const loginError = params.get("login_error");
 
   useEffect(() => {
-    api.authConfig().then((c) => setMode(c.mode)).catch(() => setMode("unconfigured"));
+    api
+      .authConfig()
+      .then((c) => {
+        setProviders(c.providers);
+        setMode(c.mode);
+      })
+      .catch(() => setMode("unconfigured"));
   }, []);
 
-  const sso = () => {
-    const back = location.pathname + location.search.replace(/[?&]login_error=[^&]*/, "");
-    window.location.assign(`/auth/login?return_to=${encodeURIComponent(back.startsWith("/") ? back : "/")}`);
+  const sso = (loginPath: string) => {
+    let back = location.pathname + location.search.replace(/[?&]login_error=[^&]*/, "");
+    if (!back.startsWith("/") || back.startsWith("/login/")) back = "/";
+    window.location.assign(`${loginPath}?return_to=${encodeURIComponent(back)}`);
   };
 
   const devLogin = async () => {
@@ -48,11 +56,17 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
           )}
           {loginError && loginError !== "no_role" && <div className="error-banner">Sign-in failed. Please try again.</div>}
 
-          {mode === "cognito" && (
-            <button className="btn primary" style={{ height: 42 }} onClick={sso}>
-              <KeyRound size={17} /> Continue with single sign-on
-            </button>
-          )}
+          {mode === "sso" &&
+            providers.map((p, i) => (
+              <button
+                key={p.id}
+                className={i === 0 ? "btn primary" : "btn"}
+                style={{ height: 42 }}
+                onClick={() => sso(p.login_path)}
+              >
+                <KeyRound size={17} /> {p.label}
+              </button>
+            ))}
 
           {mode === "dev" && (
             <>

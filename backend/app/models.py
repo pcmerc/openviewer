@@ -135,6 +135,17 @@ class LoginRequest(Base):
     code_verifier: Mapped[str] = mapped_column(String(128))
     return_to: Mapped[str] = mapped_column(String(300), default="/")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # "cognito" or "jwt": a state issued for one sign-in method is useless for the other.
+    method: Mapped[str] = mapped_column(String(16), default="cognito", server_default="cognito")
+
+
+class ConsumedToken(Base):
+    """Custom JWTs already exchanged for a session: each may be used once."""
+
+    __tablename__ = "consumed_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class UserSession(Base):
@@ -149,3 +160,4 @@ class UserSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    auth_method: Mapped[str] = mapped_column(String(16), default="cognito", server_default="cognito")

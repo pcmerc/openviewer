@@ -1,13 +1,17 @@
-"""Authentication (AWS Cognito OIDC) and authorization.
+"""Authentication and authorization.
 
-Browser flow (backend-for-frontend): the server runs the OAuth 2.0
-authorization-code flow with PKCE against the Cognito Hosted UI (which can
-federate to Entra ID, Okta, or any SAML/OIDC IdP), verifies the ID token,
-and issues an opaque, HttpOnly session cookie. Tokens are never exposed to
-browser JavaScript and are not stored.
+Two sign-in methods, each enabled by configuring it; either or both may be on:
 
-API clients may optionally send ``Authorization: Bearer <access token>``
-issued by the same user pool (``OV_ALLOW_BEARER_TOKENS``).
+* **Cognito** (backend-for-frontend): the server runs the OAuth 2.0
+  authorization-code flow with PKCE against the Cognito Hosted UI (which can
+  federate to Entra ID, Okta, or any SAML/OIDC IdP) and verifies the ID token.
+* **Custom JWT**: a token minted by another issuer (e.g. a token-exchange
+  Lambda), verified against that issuer's public key, audience and lifetime.
+  The browser hands it over once; it is single-use.
+
+Either way the browser then holds only an opaque, HttpOnly session cookie;
+tokens are not stored. API clients may instead send ``Authorization: Bearer``
+with a Cognito access token or a custom JWT (``OV_ALLOW_BEARER_TOKENS``).
 """
 
 from __future__ import annotations
@@ -66,18 +70,22 @@ class TokenError(Exception):
     pass
 
 
-_jwk_client: jwt.PyJWKClient | None = None
-# Tests may replace this with a function returning the signing key for a token.
+_jwk_clients: dict[str, jwt.PyJWKClient] = {}
+# Tests may replace this with a function returning the Cognito signing key for a token.
 signing_key_resolver: Callable[[str], object] | None = None
 
 
+def _jwks_key(url: str, token: str):
+    client = _jwk_clients.get(url)
+    if client is None:
+        client = _jwk_clients[url] = jwt.PyJWKClient(url, cache_keys=True, lifespan=3600, timeout=10)
+    return client.get_signing_key_from_jwt(token).key
+
+
 def _signing_key(token: str, settings: Settings):
-    global _jwk_client
     if signing_key_resolver is not None:
         return signing_key_resolver(token)
-    if _jwk_client is None:
-        _jwk_client = jwt.PyJWKClient(f"{settings.cognito_issuer}/.well-known/jwks.json", cache_keys=True, lifespan=3600)
-    return _jwk_client.get_signing_key_from_jwt(token).key
+    return _jwks_key(f"{settings.cognito_issuer}/.well-known/jwks.json", token)
 
 
 def verify_id_token(token: str, settings: Settings, nonce: str) -> dict:
@@ -117,6 +125,54 @@ def verify_access_token(token: str, settings: Settings) -> dict:
     return claims
 
 
+def verify_custom_jwt(token: str, settings: Settings) -> dict:
+    """Verify a token from the configured custom issuer (e.g. a token-exchange Lambda)."""
+    if not settings.jwt_configured:
+        raise TokenError("custom JWT issuer not configured")
+    try:
+        key = settings.jwt_public_key or _jwks_key(settings.jwt_jwks_url, token)
+        # The algorithm allowlist is asymmetric-only (enforced in Settings), which
+        # also rules out "none" and HS256-with-the-public-key confusion.
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=settings.jwt_algorithms,
+            audience=settings.jwt_audience,
+            issuer=settings.jwt_issuer,
+            options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+            leeway=30,
+        )
+    except (jwt.PyJWTError, ValueError) as exc:
+        raise TokenError("invalid token") from exc
+    try:
+        lifetime = float(claims["exp"]) - float(claims["iat"])
+    except (TypeError, ValueError) as exc:
+        raise TokenError("invalid token times") from exc
+    if lifetime > settings.jwt_max_lifetime_minutes * 60 or float(claims["iat"]) > utcnow().timestamp() + 30:
+        raise TokenError("token lifetime not acceptable")
+    if not isinstance(claims["sub"], str) or not 0 < len(claims["sub"]) <= 200:
+        raise TokenError("invalid subject")
+    return claims
+
+
+def custom_identity(claims: dict, settings: Settings) -> tuple[str, str, list[str]]:
+    """(username, email, groups) from a verified custom JWT."""
+    email = claims.get(settings.jwt_email_claim)
+    email = email if isinstance(email, str) else ""
+    username = claims.get(settings.jwt_username_claim)
+    username = username if isinstance(username, str) and username else (email or claims["sub"])
+    return username[:200], email[:200], extract_groups(claims, settings.jwt_groups_claim)
+
+
+def token_issuer(token: str) -> str:
+    """The unverified ``iss`` claim, used only to pick which verifier to apply."""
+    try:
+        iss = jwt.decode(token, options={"verify_signature": False}).get("iss")
+    except jwt.PyJWTError:
+        return ""
+    return iss if isinstance(iss, str) else ""
+
+
 def extract_groups(claims: dict, claim_name: str) -> list[str]:
     raw = claims.get(claim_name)
     if raw is None:
@@ -149,6 +205,7 @@ class Principal:
     via_bearer: bool = False
     session_hash: str = ""
     ip: str = ""
+    auth_method: str = ""
     extra: dict = field(default_factory=dict)
 
     @property
@@ -179,7 +236,9 @@ def client_ip(request: Request) -> str:
 # ------------------------------------------------------------------ sessions
 
 
-def create_session(db: Session, settings: Settings, sub: str, username: str, email: str, groups: list[str]) -> tuple[str, UserSession]:
+def create_session(
+    db: Session, settings: Settings, sub: str, username: str, email: str, groups: list[str], auth_method: str = "cognito"
+) -> tuple[str, UserSession]:
     token = secrets.token_urlsafe(32)
     now = utcnow()
     sess = UserSession(
@@ -192,6 +251,7 @@ def create_session(db: Session, settings: Settings, sub: str, username: str, ema
         created_at=now,
         last_seen=now,
         expires_at=now + timedelta(hours=settings.session_absolute_timeout_hours),
+        auth_method=auth_method,
     )
     db.add(sess)
     # Opportunistic cleanup of expired sessions.
@@ -210,6 +270,7 @@ def _principal_from_session(sess: UserSession, settings: Settings, ip: str) -> P
         csrf_token=sess.csrf_token,
         session_hash=sess.id_hash,
         ip=ip,
+        auth_method=sess.auth_method,
     )
 
 
@@ -218,16 +279,29 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
     ip = client_ip(request)
     authz = request.headers.get("authorization", "")
     if authz.lower().startswith("bearer "):
-        if not settings.allow_bearer_tokens or not settings.cognito_configured:
+        if not settings.allow_bearer_tokens or not settings.sso_configured:
             raise HTTPException(401, "bearer tokens not accepted")
+        bearer = authz[7:].strip()
+        if len(bearer) > 16384:
+            raise HTTPException(401, "invalid token")
+        iss = token_issuer(bearer)
         try:
-            claims = verify_access_token(authz[7:].strip(), settings)
+            if settings.jwt_configured and iss == settings.jwt_issuer:
+                claims = verify_custom_jwt(bearer, settings)
+                username, email, groups = custom_identity(claims, settings)
+                method = "jwt"
+            elif settings.cognito_configured and iss == settings.cognito_issuer:
+                claims = verify_access_token(bearer, settings)
+                username, email = str(claims.get("username", "")), ""
+                groups = extract_groups(claims, settings.groups_claim)
+                method = "cognito"
+            else:
+                raise TokenError("unknown issuer")
         except TokenError:
             raise HTTPException(401, "invalid token") from None
-        groups = extract_groups(claims, settings.groups_claim)
         return Principal(
-            sub=claims["sub"], username=str(claims.get("username", "")), email="",
-            groups=groups, roles=roles_for(groups, settings), via_bearer=True, ip=ip,
+            sub=claims["sub"], username=username, email=email, groups=groups,
+            roles=roles_for(groups, settings), via_bearer=True, ip=ip, auth_method=method,
         )
     token = request.cookies.get(session_cookie_name(settings))
     if not token or len(token) > 200:

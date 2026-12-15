@@ -9,6 +9,9 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+ASYMMETRIC_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"})
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="OV_", env_file=".env", extra="ignore")
 
@@ -37,8 +40,31 @@ class Settings(BaseSettings):
     # Claim that carries group membership. Cognito puts groups in "cognito:groups";
     # a pre-token-generation Lambda can map federated IdP groups into it.
     groups_claim: str = "cognito:groups"
-    # Also accept "Authorization: Bearer <Cognito access token>" (for API clients).
+    # Also accept "Authorization: Bearer <token>" for API clients: Cognito access
+    # tokens and/or custom JWTs, depending on which issuers are configured.
     allow_bearer_tokens: bool = False
+
+    # ---- Custom JWT issuer (e.g. a token-exchange Lambda). Optional; can be
+    # used instead of, or alongside, Cognito. Enabled when issuer, audience and
+    # a key source (JWKS URL or PEM public key) are all set. ----
+    jwt_issuer: str = ""
+    jwt_audience: str = ""
+    jwt_jwks_url: str = ""
+    jwt_public_key: str = ""  # PEM; alternative to a JWKS URL. Public, not a secret.
+    # Asymmetric algorithms only: with HS* the app would hold a key able to mint tokens.
+    jwt_algorithms: list[str] = Field(default_factory=lambda: ["RS256", "ES256"])
+    jwt_groups_claim: str = "groups"
+    jwt_username_claim: str = "preferred_username"
+    jwt_email_claim: str = "email"
+    # Tokens valid for longer than this (exp - iat) are rejected.
+    jwt_max_lifetime_minutes: int = 60
+    # Browser sign-in: the user is sent here with redirect_uri, state and nonce;
+    # the issuer must return them to redirect_uri#token=<jwt>&state=<state>.
+    jwt_login_url: str = ""
+    jwt_logout_url: str = ""
+    # Require the token's "nonce" claim to match the sign-in request.
+    jwt_require_nonce: bool = False
+    jwt_display_name: str = "Organization sign-in"
 
     # ---- Role mapping: IdP / Cognito group name -> application role ----
     admin_groups: list[str] = Field(default_factory=lambda: ["openviewer-admin"])
@@ -73,6 +99,19 @@ class Settings(BaseSettings):
                 raise ValueError("OV_COOKIE_SECURE must be true in production")
             if not self.public_base_url.startswith("https://"):
                 raise ValueError("OV_PUBLIC_BASE_URL must be https in production")
+            for name in ("jwt_jwks_url", "jwt_login_url", "jwt_logout_url"):
+                v = getattr(self, name)
+                if v and not v.startswith("https://"):
+                    raise ValueError(f"OV_{name.upper()} must be https in production")
+        if "\\n" in self.jwt_public_key:  # PEM passed through a single-line env var
+            self.jwt_public_key = self.jwt_public_key.replace("\\n", "\n")
+        bad = [a for a in self.jwt_algorithms if a not in ASYMMETRIC_ALGORITHMS]
+        if bad or not self.jwt_algorithms:
+            raise ValueError(f"OV_JWT_ALGORITHMS must be a non-empty subset of {sorted(ASYMMETRIC_ALGORITHMS)}")
+        if self.jwt_jwks_url and self.jwt_public_key:
+            raise ValueError("set only one of OV_JWT_JWKS_URL and OV_JWT_PUBLIC_KEY")
+        if not 1 <= self.jwt_max_lifetime_minutes <= 24 * 60:
+            raise ValueError("OV_JWT_MAX_LIFETIME_MINUTES must be between 1 and 1440")
         return self
 
     @property
@@ -82,6 +121,14 @@ class Settings(BaseSettings):
     @property
     def cognito_configured(self) -> bool:
         return bool(self.cognito_region and self.cognito_user_pool_id and self.cognito_client_id and self.cognito_domain)
+
+    @property
+    def jwt_configured(self) -> bool:
+        return bool(self.jwt_issuer and self.jwt_audience and (self.jwt_jwks_url or self.jwt_public_key))
+
+    @property
+    def sso_configured(self) -> bool:
+        return self.cognito_configured or self.jwt_configured
 
 
 @lru_cache

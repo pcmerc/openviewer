@@ -65,7 +65,14 @@ frontend/src/
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel
 ```
 
-## Authentication with AWS Cognito
+## Authentication
+
+Two sign-in methods are supported. Each is enabled by configuring it, so you
+can run Cognito only, a custom JWT issuer only, or both (the login page then
+offers both buttons). Development sign-in is disabled whenever either is
+configured.
+
+### AWS Cognito
 
 1. Create (or reuse) a user pool and add **Entra ID** and **Okta** as
    federated identity providers (SAML or OIDC).
@@ -84,6 +91,46 @@ token (signature via the pool's JWKS, issuer, audience, expiry, `token_use`,
 nonce) and issues an opaque `HttpOnly; Secure; SameSite=Lax` session cookie.
 Optional `Authorization: Bearer` access tokens for service clients can be
 enabled with `OV_ALLOW_BEARER_TOKENS=true`.
+
+### Custom JWT (e.g. a token-exchange Lambda)
+
+For tokens minted by your own issuer rather than Cognito. Set `OV_JWT_ISSUER`
+(the exact `iss`), `OV_JWT_AUDIENCE` (the `aud` the issuer puts in tokens for
+OpenViewer) and the public key source: `OV_JWT_JWKS_URL` or a PEM in
+`OV_JWT_PUBLIC_KEY`. Claim names are configurable: `OV_JWT_GROUPS_CLAIM`
+(default `groups`; a list, or a comma/space-separated string),
+`OV_JWT_USERNAME_CLAIM` and `OV_JWT_EMAIL_CLAIM`.
+
+Tokens are checked for signature, issuer, audience, expiry and `sub`, and are
+rejected if valid for longer than `OV_JWT_MAX_LIFETIME_MINUTES` (default 60).
+Only asymmetric algorithms are accepted (`OV_JWT_ALGORITHMS`, default
+`["RS256","ES256"]`). Shared-secret HS256 is refused on purpose: the app would
+then hold a key able to mint tokens for any user.
+
+**Browser sign-in contract.** Set `OV_JWT_LOGIN_URL`. The button sends the
+browser there with `redirect_uri`, `state` and `nonce` query parameters. After
+authenticating the user, the issuer redirects to:
+
+```
+{redirect_uri}#token=<jwt>&state=<state, unchanged>
+```
+
+The token travels in the URL fragment, which browsers never send to servers or
+in `Referer` headers. The page removes it from the address bar and history at
+once, then posts it to `/auth/jwt/exchange`, which:
+
+* checks the request's `Origin`;
+* matches `state` to a single-use sign-in started in that same browser
+  (this blocks login CSRF);
+* verifies the token, accepts it only once, and sets the usual session cookie.
+
+If the token carries `nonce`, it must match; set `OV_JWT_REQUIRE_NONCE=true` to
+make the nonce mandatory, which binds each token to a single sign-in attempt.
+`OV_JWT_LOGOUT_URL` is where users go after signing out, and
+`OV_JWT_DISPLAY_NAME` labels the button.
+
+With `OV_ALLOW_BEARER_TOKENS=true`, API clients may also send the custom JWT as
+`Authorization: Bearer`. The token's `iss` selects which verifier applies.
 
 ## Access control
 

@@ -1,6 +1,6 @@
 import { Activity, LayoutList, LogOut, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, onUnauthorized, setCsrfToken, type Me } from "./api";
+import { api, ApiError, onUnauthorized, setCsrfToken, type Me } from "./api";
 import { initials, ToastProvider } from "./components/ui";
 import Admin from "./pages/Admin";
 import Login from "./pages/Login";
@@ -9,6 +9,29 @@ import Settings from "./pages/Settings";
 import Studies from "./pages/Studies";
 import { usePrefs } from "./prefs";
 import { navigate, useRoute } from "./router";
+
+// Custom-JWT sign-in returns the browser to /login/complete#token=…&state=….
+// Read the fragment and strip it from the address bar and history before
+// anything renders, so the token does not linger anywhere.
+const pendingJwt = (() => {
+  if (location.pathname !== "/login/complete") return null;
+  const f = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", "/login/complete");
+  return { token: f.get("token") ?? "", state: f.get("state") ?? "" };
+})();
+
+async function completeJwtSignIn(p: { token: string; state: string }) {
+  let to = "/?login_error=1";
+  if (p.token && p.state) {
+    try {
+      to = (await api.jwtExchange(p.token, p.state)).return_to;
+    } catch (e) {
+      if (e instanceof ApiError && e.message === "no_role") to = "/?login_error=no_role";
+    }
+  }
+  // return_to is validated server-side as a same-origin path.
+  window.location.replace(to.startsWith("/") && !to.startsWith("//") ? to : "/");
+}
 
 function useTheme() {
   const [prefs] = usePrefs();
@@ -40,7 +63,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refresh();
+    if (pendingJwt) completeJwtSignIn(pendingJwt);
+    else refresh();
   }, [refresh]);
 
   useEffect(
