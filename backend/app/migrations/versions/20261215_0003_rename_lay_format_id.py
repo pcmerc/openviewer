@@ -26,6 +26,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Data-only and not reversed: releases before 0003 do not recognise
-    # 'lay-dat' and treat such studies as read-only until the file changes.
-    pass
+    # Restore the identifier releases before 0003 expect, so a rollback keeps
+    # comment write-back working for these studies.
+    op.execute("UPDATE studies SET format = 'persyst-lay' WHERE format = 'lay-dat'")
