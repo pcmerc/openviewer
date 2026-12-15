@@ -1,1 +1,246 @@
-# openviewer
+# OpenViewer
+
+Web-based EEG review for studies written to shared storage. Clinicians sign in
+with SSO, pick a study, play or scrub through the waveforms with montages,
+filters and quantitative trends, and leave timestamped comments. Comments on
+Persyst Layout studies are written back into the `.lay` `[Comments]` section.
+Many clinicians can review and comment on the same study at the same time.
+
+> **Regulatory note.** EEG review software and quantitative EEG trends are
+> regulated as medical device software in most jurisdictions (e.g. FDA
+> 21 CFR 882.1400). Establish the intended use and regulatory pathway before
+> clinical deployment.
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
+| Formats | Persyst Layout (`.lay` + `.dat`), EDF / EDF+ (incl. annotations), BioSemi BDF / BDF+. Pluggable reader interface for more. |
+| Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. |
+| Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
+| Comments | Categories, durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
+| Security | Cognito OIDC (code + PKCE), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
+| Roles | `admin` (audit log, system status, rescan), `user` (review + comment), `dev` (API access to system status only, no Admin page). |
+
+## Architecture
+
+```
+Browser (React SPA)  ──HTTPS──>  ALB (TLS, WAF)  ──>  OpenViewer containers (FastAPI, N replicas)
+                                                         │        │
+                                     Cognito Hosted UI <─┘        ├──> PostgreSQL (RDS): studies, comments,
+                                     (Entra ID, Okta, …)          │     sessions, presence, audit log
+                                                                  └──> Study mounts: EFS / NFS / SMB
+```
+
+* **Stateless app tier.** Sessions, login state, comments and presence are in
+  PostgreSQL, so any replica can serve any request and replicas can be added
+  behind the load balancer.
+* **One scanner at a time.** Every replica runs the scanner thread, but a
+  PostgreSQL advisory lock means only one indexes at any moment; another takes
+  over automatically if that replica dies.
+* **Bounded reads.** The browser requests fixed-size, decimated windows
+  (≤ 120 s, ≤ 20 k points per channel); files are never streamed whole.
+* **Comment write-back** takes a per-study lock (in-process and a PostgreSQL
+  advisory lock across replicas). It then reads the current comment set,
+  rewrites only the comment lines this app owns, writes a temp file, re-checks
+  the original is unchanged and atomically renames it. Lines written by other
+  software are preserved byte-for-byte.
+
+### Code map
+
+```
+backend/app/
+  formats/        format readers (base interface, Persyst Layout, EDF/BDF)
+  layfile.py      .lay parsing and comment-section editing
+  eeg.py          montages, filters, decimation, trends
+  scanner.py      polling indexer
+  writeback.py    locked, atomic .lay comment write-back
+  auth.py         Cognito token verification, sessions, CSRF, roles
+  audit.py        audit log
+  api/            HTTP routes (auth, studies/comments, admin)
+frontend/src/
+  pages/          Studies, Review, Settings, Admin, Login
+  components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel
+```
+
+## Authentication
+
+Two sign-in methods are supported. Each is enabled by configuring it, so you
+can run Cognito only, a custom JWT issuer only, or both (the login page then
+offers both buttons). Development sign-in is disabled whenever either is
+configured.
+
+### AWS Cognito
+
+1. Create (or reuse) a user pool and add **Entra ID** and **Okta** as
+   federated identity providers (SAML or OIDC).
+2. Make group membership reach the token. Either map the IdP's group attribute
+   or use a **pre-token-generation Lambda** that writes the groups into
+   `cognito:groups`. If you put them in another claim, set `OV_GROUPS_CLAIM`.
+3. Create an app client: *authorization code grant*, scopes
+   `openid email profile`, callback URL `https://<host>/auth/callback`,
+   sign-out URL `https://<host>/`. A client secret is optional (PKCE is always
+   used); if set, provide it from Secrets Manager.
+4. Set the `OV_COGNITO_*` variables (see `deploy/env.example`) and map groups
+   to roles with `OV_ADMIN_GROUPS`, `OV_USER_GROUPS` and `OV_DEV_GROUPS`.
+
+The browser never sees tokens: the server exchanges the code, verifies the ID
+token (signature via the pool's JWKS, issuer, audience, expiry, `token_use`,
+nonce) and issues an opaque `HttpOnly; Secure; SameSite=Lax` session cookie.
+Optional `Authorization: Bearer` access tokens for service clients can be
+enabled with `OV_ALLOW_BEARER_TOKENS=true`.
+
+### Custom JWT (e.g. a token-exchange Lambda)
+
+For tokens minted by your own issuer rather than Cognito. Set `OV_JWT_ISSUER`
+(the exact `iss`), `OV_JWT_AUDIENCE` (the `aud` the issuer puts in tokens for
+OpenViewer) and the public key source: `OV_JWT_JWKS_URL` or a PEM in
+`OV_JWT_PUBLIC_KEY`. Claim names are configurable: `OV_JWT_GROUPS_CLAIM`
+(default `groups`; a list, or a comma/space-separated string),
+`OV_JWT_USERNAME_CLAIM` and `OV_JWT_EMAIL_CLAIM`.
+
+Tokens are checked for signature, issuer, audience, expiry and `sub`, and are
+rejected if valid for longer than `OV_JWT_MAX_LIFETIME_MINUTES` (default 60).
+Only asymmetric algorithms are accepted (`OV_JWT_ALGORITHMS`, default
+`["RS256","ES256"]`). Shared-secret HS256 is refused on purpose: the app would
+then hold a key able to mint tokens for any user.
+
+**Browser sign-in contract.** Set `OV_JWT_LOGIN_URL`. The button sends the
+browser there with `redirect_uri`, `state` and `nonce` query parameters. After
+authenticating the user, the issuer redirects to:
+
+```
+{redirect_uri}#token=<jwt>&state=<state, unchanged>
+```
+
+The token travels in the URL fragment, which browsers never send to servers or
+in `Referer` headers. The page removes it from the address bar and history at
+once, then posts it to `/auth/jwt/exchange`, which:
+
+* checks the request's `Origin`;
+* matches `state` to a single-use sign-in started in that same browser
+  (this blocks login CSRF);
+* verifies the token, accepts it only once, and sets the usual session cookie.
+
+If the token carries `nonce`, it must match; set `OV_JWT_REQUIRE_NONCE=true` to
+make the nonce mandatory, which binds each token to a single sign-in attempt.
+`OV_JWT_LOGOUT_URL` is where users go after signing out, and
+`OV_JWT_DISPLAY_NAME` labels the button.
+
+With `OV_ALLOW_BEARER_TOKENS=true`, API clients may also send the custom JWT as
+`Authorization: Bearer`. The token's `iss` selects which verifier applies.
+
+## Access control
+
+Study visibility comes from **location permissions**: each watched location in
+`locations.yaml` lists the groups allowed to see it (see
+`deploy/locations.example.yaml`). Locations are defined by the deployment, not
+the UI, so no user can point the service at arbitrary paths. A study outside
+your locations returns 404, and the attempt is audited.
+
+## HIPAA-relevant controls
+
+* Audit log of sign-ins, study opens, data/trend access (coalesced to one
+  row per user and study every 5 min), comment changes and admin actions. A
+  database trigger makes the table append-only. Stream it to CloudWatch / S3
+  Object Lock for long-term retention.
+* Automatic logoff after 15 minutes of inactivity, enforced on the server,
+  with a 60-second warning in the UI. Background polling does not keep a
+  session alive.
+* No PHI in application logs: query strings and file paths are never logged,
+  and errors carry no file content.
+* `Cache-Control: no-store` on all API responses, a strict CSP
+  (`script-src 'self'`, no inline scripts), `frame-ancestors 'none'` and HSTS.
+* Optional patient-name masking (initials) in the UI.
+* Infrastructure you must provide: TLS on the ALB, encryption at rest (RDS,
+  EFS, EBS), private subnets, an AWS BAA, and backups.
+
+## Deployment on AWS
+
+* **Compute:** ECS or EKS, two or more replicas behind an ALB. EFS mounts work
+  on Fargate. **NFS and SMB shares need EC2-backed ECS or EKS** (host mounts
+  or the NFS / SMB CSI drivers), because Fargate mounts only EFS.
+* **Database:** RDS PostgreSQL 16 with TLS (`sslmode=verify-full`).
+* **Mounts:** read access for review; write access where
+  `allow_comment_writeback` is on. After a write-back, the `.lay` is owned by
+  the container's UID (10001), so ensure the recording system can still
+  rewrite it.
+* Set `FORWARDED_ALLOW_IPS` to the ALB subnets so audit IPs are correct.
+
+### Database migrations
+
+The schema is managed with Alembic (`backend/app/migrations`, shipped in the
+image). The app never changes the schema in production: at startup it checks
+that the database is at the latest revision and refuses to start if it is not.
+Apply migrations as a deploy step before rolling out new tasks, for example as
+a one-off ECS task using the same image and secrets:
+
+```bash
+alembic upgrade head
+```
+
+The container's working directory already holds `alembic.ini`, and the
+database URL comes from `OV_DATABASE_URL`. To review the SQL before running it
+(e.g. for change control), render it without connecting:
+
+```bash
+alembic upgrade head --sql
+```
+
+Downgrading the initial revision is refused, because it would drop the audit
+log. Development and docker compose set `OV_AUTO_MIGRATE=true`, which applies
+migrations at startup under a PostgreSQL advisory lock so concurrent replicas
+cannot race. After changing `models.py`, generate a revision with
+`alembic revision --autogenerate -m "..."` from `backend/`, review it, and run
+the tests: `test_migrations_match_models` fails if models and migrations
+disagree.
+
+## Local development
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install -r backend/requirements-dev.txt
+```
+
+```bash
+python backend/tools/make_sample_study.py sample-data/icu --name demo --minutes 10
+```
+
+```bash
+cd backend && pytest
+```
+
+```bash
+cd frontend && npm ci && npm run dev
+```
+
+Or run everything with `docker compose up --build`: dev sign-in, synthetic
+data from `sample-data/`, http://127.0.0.1:8000. Dev sign-in refuses to start
+when `OV_ENVIRONMENT=production`. Tests run on SQLite by default; set
+`OV_TEST_DATABASE_URL` to run them against PostgreSQL.
+
+## Format roadmap
+
+Persyst lists about 70 formats. Formats whose readers require a Windows
+vendor SDK are out of scope (Cadwell Easy 3 / Arc, Compumedics ProFusion,
+EBNeuro GaINT, Stellate Harmonie, DeltaMed). The rest, in suggested order,
+depend on getting sample files to validate against:
+
+1. **Done:** Persyst Layout, EDF / EDF+ (also covers Lifelines / Trackit and
+   Telefactor EDF exports), BioSemi BDF.
+2. **Next:** formats with public specifications or mature open-source
+   readers: Micromed `.trc`, Nihon Kohden `.eeg/.pnt`, Natus / Xltek
+   NeuroWorks `.erd`, Nicolet / NicoletOne `.e`, EGI `.mff`, Blackrock
+   `.ns*`, NeuroScan `.cnt`, Mayo MEF.
+3. **Later:** legacy and less common vendors, as demand and sample data allow.
+
+## Known gaps / next steps
+
+* Persyst's proprietary analytics (spike / seizure detection, artifact
+  reduction, rhythmicity spectrogram, topographic maps) are not implemented.
+* EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
+  displayed yet.
+* Video synchronization, custom montage editor and shared "standard comments"
+  configuration.
+* Rate limiting is expected at the ALB / WAF.

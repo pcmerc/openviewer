@@ -1,0 +1,9 @@
+locations:
+  - id: icu
+    name: Neuro ICU
+    path: /mnt/studies/icu
+    groups: [eeg-icu]
+  - id: emu
+    name: Epilepsy Monitoring
+    path: /mnt/studies/emu
+    groups: [eeg-emu]

@@ -1,0 +1,81 @@
+// Per-browser display preferences. Contains no PHI.
+import { useEffect, useState } from "react";
+
+export interface Prefs {
+  theme: "dark" | "light" | "system";
+  montage: string;
+  timebase: number; // seconds per page
+  sensitivity: number; // µV/mm
+  lff: number | null;
+  hff: number | null;
+  notch: number | null;
+  timeFormat: "clock" | "elapsed";
+  showPatientNames: boolean;
+  showGrid: boolean;
+  showCalibration: boolean;
+  showTrends: boolean;
+  playbackSpeed: number;
+  commentSort: "asc" | "desc";
+}
+
+export const DEFAULT_PREFS: Prefs = {
+  theme: "dark",
+  montage: "double_banana",
+  timebase: 10,
+  sensitivity: 7,
+  lff: 1,
+  hff: 70,
+  notch: 60,
+  timeFormat: "clock",
+  showPatientNames: true,
+  showGrid: true,
+  showCalibration: true,
+  showTrends: true,
+  playbackSpeed: 1,
+  commentSort: "asc",
+};
+
+const KEY = "ov.prefs.v1";
+type L = (p: Prefs) => void;
+const listeners = new Set<L>();
+
+export function loadPrefs(): Prefs {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+  } catch {
+    /* ignore corrupt prefs */
+  }
+  return { ...DEFAULT_PREFS };
+}
+
+let current = loadPrefs();
+
+export function setPrefs(patch: Partial<Prefs>) {
+  current = { ...current, ...patch };
+  localStorage.setItem(KEY, JSON.stringify(current));
+  listeners.forEach((l) => l(current));
+}
+
+export function resetPrefs() {
+  localStorage.removeItem(KEY);
+  current = { ...DEFAULT_PREFS };
+  listeners.forEach((l) => l(current));
+}
+
+export function usePrefs(): [Prefs, (p: Partial<Prefs>) => void] {
+  const [p, setP] = useState(current);
+  useEffect(() => {
+    listeners.add(setP);
+    return () => {
+      listeners.delete(setP);
+    };
+  }, []);
+  return [p, setPrefs];
+}
+
+export const TIMEBASES = [1, 2, 5, 10, 15, 20, 30, 60];
+export const SENSITIVITIES = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 200];
+export const LFFS: (number | null)[] = [null, 0.1, 0.3, 0.5, 1, 2, 5];
+export const HFFS: (number | null)[] = [null, 15, 30, 35, 50, 70, 100];
+export const SPEEDS = [0.5, 1, 2, 4, 8];

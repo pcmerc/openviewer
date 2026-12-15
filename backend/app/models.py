@@ -1,0 +1,163 @@
+"""Database models."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Study(Base):
+    __tablename__ = "studies"
+    __table_args__ = (UniqueConstraint("location_id", "rel_path"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    location_id: Mapped[str] = mapped_column(String(64), index=True)
+    rel_path: Mapped[str] = mapped_column(Text)  # primary file, relative to the location root
+    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok | error | missing
+    error: Mapped[str | None] = mapped_column(String(200), nullable=True)  # never contains PHI
+
+    patient_name: Mapped[str] = mapped_column(String(200), default="")
+    patient_id: Mapped[str] = mapped_column(String(100), default="")
+    patient_sex: Mapped[str] = mapped_column(String(16), default="")
+    birth_date: Mapped[str] = mapped_column(String(32), default="")
+    test_date: Mapped[str] = mapped_column(String(32), default="")
+    test_time: Mapped[str] = mapped_column(String(32), default="")
+
+    sampling_rate: Mapped[float] = mapped_column(Float, default=0)
+    channel_count: Mapped[int] = mapped_column(Integer, default=0)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0)
+
+    primary_mtime_ns: Mapped[int] = mapped_column(BigInteger, default=0)
+    primary_sha256: Mapped[str] = mapped_column(String(64), default="")
+    data_size: Mapped[int] = mapped_column(BigInteger, default=0)
+    aux_files: Mapped[list] = mapped_column(JSON, default=list)  # other files of the recording (basenames)
+    format: Mapped[str] = mapped_column(String(32), default="")
+
+    # Incremented on every comment change so viewers can cheaply poll for updates.
+    annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
+    last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    annotations: Mapped[list["Annotation"]] = relationship(back_populates="study", cascade="all, delete-orphan")
+
+
+class Annotation(Base):
+    """A comment on the study timeline.
+
+    origin="file": read from the .lay [Comments] section (written by another
+    system); read-only here. origin="app": created in this application and
+    written back to the .lay file. ``file_line`` is the exact line last
+    written so it can be found and replaced on later edits.
+    """
+
+    __tablename__ = "annotations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    origin: Mapped[str] = mapped_column(String(8))  # app | file
+    onset: Mapped[float] = mapped_column(Float)
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
+    category: Mapped[str] = mapped_column(String(40), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    file_line: Mapped[str | None] = mapped_column(Text, nullable=True)
+    writeback_state: Mapped[str] = mapped_column(String(16), default="pending")  # pending | written | failed
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str] = mapped_column(String(200), default="")  # Cognito sub
+    author_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by: Mapped[str] = mapped_column(String(200), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    study: Mapped[Study] = relationship(back_populates="annotations")
+
+
+class AuditEvent(Base):
+    """Append-only access log (HIPAA §164.312(b)). Never updated or deleted by the app."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    actor: Mapped[str] = mapped_column(String(200), index=True)  # Cognito sub
+    actor_name: Mapped[str] = mapped_column(String(200), default="")
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    study_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    outcome: Mapped[str] = mapped_column(String(16), default="success")
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class StudyPresence(Base):
+    """Who currently has a study open (heartbeat every few seconds)."""
+
+    __tablename__ = "study_presence"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class LoginRequest(Base):
+    """Pending OIDC authorization requests (state, nonce, PKCE verifier)."""
+
+    __tablename__ = "login_requests"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(128))
+    code_verifier: Mapped[str] = mapped_column(String(128))
+    return_to: Mapped[str] = mapped_column(String(300), default="/")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # "cognito" or "jwt": a state issued for one sign-in method is useless for the other.
+    method: Mapped[str] = mapped_column(String(16), default="cognito", server_default="cognito")
+
+
+class ConsumedToken(Base):
+    """Custom JWTs already exchanged for a session: each may be used once."""
+
+    __tablename__ = "consumed_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class UserSession(Base):
+    __tablename__ = "sessions"
+
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 of cookie value
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    sub: Mapped[str] = mapped_column(String(200), index=True)
+    username: Mapped[str] = mapped_column(String(200), default="")
+    email: Mapped[str] = mapped_column(String(200), default="")
+    groups: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    auth_method: Mapped[str] = mapped_column(String(16), default="cognito", server_default="cognito")

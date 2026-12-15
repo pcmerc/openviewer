@@ -1,0 +1,136 @@
+"""Application settings, loaded from environment variables (prefix OV_)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+ASYMMETRIC_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"})
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="OV_", env_file=".env", extra="ignore")
+
+    environment: Literal["production", "staging", "development", "test"] = "production"
+
+    database_url: str = "postgresql+psycopg://openviewer@localhost/openviewer"
+    # Apply database migrations at startup. Off in production: run
+    # "alembic upgrade head" as a deploy step so schema changes are deliberate.
+    auto_migrate: bool = False
+    locations_file: str = "/etc/openviewer/locations.yaml"
+
+    # Public base URL of the app (used to build the OIDC redirect URI).
+    public_base_url: str = "https://localhost:8000"
+
+    # ---- AWS Cognito (OIDC) ----
+    cognito_region: str = ""
+    cognito_user_pool_id: str = ""
+    cognito_client_id: str = ""
+    # Client secret is optional (public client with PKCE). Supply via a secret store.
+    cognito_client_secret: str = ""
+    # Hosted UI domain, e.g. "auth.example.com" or "myapp.auth.us-east-1.amazoncognito.com".
+    cognito_domain: str = ""
+    # Optional: force a specific federated IdP (e.g. "EntraID", "Okta") instead of the chooser.
+    cognito_identity_provider: str = ""
+    oidc_scopes: str = "openid email profile"
+    # Claim that carries group membership. Cognito puts groups in "cognito:groups";
+    # a pre-token-generation Lambda can map federated IdP groups into it.
+    groups_claim: str = "cognito:groups"
+    # Also accept "Authorization: Bearer <token>" for API clients: Cognito access
+    # tokens and/or custom JWTs, depending on which issuers are configured.
+    allow_bearer_tokens: bool = False
+
+    # ---- Custom JWT issuer (e.g. a token-exchange Lambda). Optional; can be
+    # used instead of, or alongside, Cognito. Enabled when issuer, audience and
+    # a key source (JWKS URL or PEM public key) are all set. ----
+    jwt_issuer: str = ""
+    jwt_audience: str = ""
+    jwt_jwks_url: str = ""
+    jwt_public_key: str = ""  # PEM; alternative to a JWKS URL. Public, not a secret.
+    # Asymmetric algorithms only: with HS* the app would hold a key able to mint tokens.
+    jwt_algorithms: list[str] = Field(default_factory=lambda: ["RS256", "ES256"])
+    jwt_groups_claim: str = "groups"
+    jwt_username_claim: str = "preferred_username"
+    jwt_email_claim: str = "email"
+    # Tokens valid for longer than this (exp - iat) are rejected.
+    jwt_max_lifetime_minutes: int = 60
+    # Browser sign-in: the user is sent here with redirect_uri, state and nonce;
+    # the issuer must return them to redirect_uri#token=<jwt>&state=<state>.
+    jwt_login_url: str = ""
+    jwt_logout_url: str = ""
+    # Require the token's "nonce" claim to match the sign-in request.
+    jwt_require_nonce: bool = False
+    jwt_display_name: str = "Organization sign-in"
+
+    # ---- Role mapping: IdP / Cognito group name -> application role ----
+    admin_groups: list[str] = Field(default_factory=lambda: ["openviewer-admin"])
+    dev_groups: list[str] = Field(default_factory=lambda: ["openviewer-dev"])
+    user_groups: list[str] = Field(default_factory=lambda: ["openviewer-user"])
+
+    # ---- Sessions (HIPAA automatic logoff) ----
+    session_idle_timeout_minutes: int = 15
+    session_absolute_timeout_hours: int = 12
+    cookie_secure: bool = True
+
+    # ---- Scanner ----
+    scan_interval_seconds: float = 10.0
+    scanner_enabled: bool = True
+
+    # ---- Development-only login (never in production) ----
+    dev_auth_enabled: bool = False
+
+    # ---- Limits ----
+    max_window_seconds: float = 120.0
+    max_points_per_channel: int = 20000
+    annotation_text_max: int = 500
+
+    static_dir: str = ""  # built frontend; empty disables static serving
+
+    @model_validator(mode="after")
+    def _guard_production(self) -> "Settings":
+        if self.environment == "production":
+            if self.dev_auth_enabled:
+                raise ValueError("OV_DEV_AUTH_ENABLED must not be set in production")
+            if not self.cookie_secure:
+                raise ValueError("OV_COOKIE_SECURE must be true in production")
+            if not self.public_base_url.startswith("https://"):
+                raise ValueError("OV_PUBLIC_BASE_URL must be https in production")
+            for name in ("jwt_jwks_url", "jwt_login_url", "jwt_logout_url"):
+                v = getattr(self, name)
+                if v and not v.startswith("https://"):
+                    raise ValueError(f"OV_{name.upper()} must be https in production")
+        if "\\n" in self.jwt_public_key:  # PEM passed through a single-line env var
+            self.jwt_public_key = self.jwt_public_key.replace("\\n", "\n")
+        bad = [a for a in self.jwt_algorithms if a not in ASYMMETRIC_ALGORITHMS]
+        if bad or not self.jwt_algorithms:
+            raise ValueError(f"OV_JWT_ALGORITHMS must be a non-empty subset of {sorted(ASYMMETRIC_ALGORITHMS)}")
+        if self.jwt_jwks_url and self.jwt_public_key:
+            raise ValueError("set only one of OV_JWT_JWKS_URL and OV_JWT_PUBLIC_KEY")
+        if not 1 <= self.jwt_max_lifetime_minutes <= 24 * 60:
+            raise ValueError("OV_JWT_MAX_LIFETIME_MINUTES must be between 1 and 1440")
+        return self
+
+    @property
+    def cognito_issuer(self) -> str:
+        return f"https://cognito-idp.{self.cognito_region}.amazonaws.com/{self.cognito_user_pool_id}"
+
+    @property
+    def cognito_configured(self) -> bool:
+        return bool(self.cognito_region and self.cognito_user_pool_id and self.cognito_client_id and self.cognito_domain)
+
+    @property
+    def jwt_configured(self) -> bool:
+        return bool(self.jwt_issuer and self.jwt_audience and (self.jwt_jwks_url or self.jwt_public_key))
+
+    @property
+    def sso_configured(self) -> bool:
+        return self.cognito_configured or self.jwt_configured
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
