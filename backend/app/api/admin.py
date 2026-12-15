@@ -1,4 +1,8 @@
-"""System status (admin, dev) and audit log (admin). No PHI is returned here."""
+"""System status (admin, dev), problem studies and audit log (admin).
+
+Only the problem-study list can include PHI (file names often hold patient
+names), and only for locations the admin's own groups can access.
+"""
 
 from __future__ import annotations
 
@@ -45,6 +49,43 @@ def status(request: Request, p: Principal = Depends(require_roles(ROLE_ADMIN, RO
             for l in request.app.state.locations.values()
         ],
     }
+
+
+@router.get("/problems")
+def problem_studies(
+    request: Request,
+    limit: int = Query(100, ge=1, le=500),
+    p: Principal = Depends(require_roles(ROLE_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    """Studies that cannot be read or are no longer found, unreadable first.
+
+    The reason never contains PHI. The file path is returned only where the
+    admin could open the location's studies anyway.
+    """
+    locs = request.app.state.locations
+    where = (Study.status.in_(("error", "missing")), Study.location_id.in_(list(locs)))
+    total = db.scalar(select(func.count()).select_from(Study).where(*where)) or 0
+    rows = db.scalars(select(Study).where(*where).order_by(Study.status, Study.updated_at.desc()).limit(limit)).all()
+    items = []
+    for s in rows:
+        loc = locs[s.location_id]
+        visible = p.can_access(loc)
+        items.append({
+            "id": s.id if visible else None,
+            "location_id": loc.id,
+            "location_name": loc.name,
+            "status": s.status,
+            # A missing study keeps the error from its last read; it no longer applies.
+            "reason": s.error if s.status == "error" else None,
+            "path": s.rel_path if visible else None,
+            "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+        })
+    shown = sum(1 for i in items if i["path"] is not None)
+    if shown:
+        audit.record(p.sub, "admin.problems_view", actor_name=p.display, ip=p.ip,
+                     detail={"count": len(items), "paths_shown": shown}, coalesce=True)
+    return {"items": items, "total": total}
 
 
 @router.post("/rescan", status_code=202)

@@ -89,6 +89,7 @@ def exchange(c, token, state, headers=ORIGIN):
 def test_config_lists_providers(jwt_client):
     cfg = jwt_client.get("/auth/config").json()
     assert cfg["mode"] == "sso" and [p["id"] for p in cfg["providers"]] == ["jwt"]
+    assert "dev_groups" not in cfg  # group names are never disclosed before sign-in outside dev mode
     # Dev sign-in is off whenever any SSO method is configured.
     assert jwt_client.post("/auth/dev-login", json={"username": "x", "groups": ["ov-admin"]}).status_code == 404
     # Cognito is not configured, so its login is unavailable.

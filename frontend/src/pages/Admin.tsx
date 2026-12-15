@@ -1,6 +1,6 @@
-import { HardDrive, RefreshCw, ScrollText } from "lucide-react";
+import { AlertTriangle, HardDrive, RefreshCw, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminStatus, type AuditEvent } from "../api";
+import { api, type AdminStatus, type AuditEvent, type ProblemStudy } from "../api";
 import { useToast } from "../components/ui";
 import { relTime } from "../time";
 
@@ -29,8 +29,12 @@ export default function Admin() {
 
 function Status({ isAdmin }: { isAdmin: boolean }) {
   const [s, setS] = useState<AdminStatus | null>(null);
+  const [problems, setProblems] = useState<{ items: ProblemStudy[]; total: number } | null>(null);
   const toast = useToast();
-  const load = useCallback(() => api.adminStatus().then(setS).catch(() => {}), []);
+  const load = useCallback(() => {
+    api.adminStatus().then(setS).catch(() => {});
+    api.adminProblems().then(setProblems).catch(() => {});
+  }, []);
   useEffect(() => {
     load();
     const iv = setInterval(load, 10000);
@@ -106,7 +110,56 @@ function Status({ isAdmin }: { isAdmin: boolean }) {
           </tbody>
         </table>
       </div>
+      {problems && problems.total > 0 && <Problems {...problems} />}
     </>
+  );
+}
+
+function Problems({ items, total }: { items: ProblemStudy[]; total: number }) {
+  return (
+    <div className="card">
+      <div style={{ padding: "14px 16px 4px", display: "flex", gap: 8, alignItems: "center" }}>
+        <AlertTriangle size={16} className="faint" />
+        <b>Studies needing attention</b>
+        <span className="faint" style={{ fontSize: 13 }}>
+          {total > items.length ? `showing ${items.length} of ${total}` : total}
+        </span>
+      </div>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Problem</th>
+            <th>File</th>
+            <th>Location</th>
+            <th>When</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((p, i) => (
+            <tr key={p.id ?? `${p.location_id}-${i}`}>
+              <td>
+                {p.status === "error" ? (
+                  <>
+                    <span className="badge err">Unreadable</span> {p.reason}
+                  </>
+                ) : (
+                  <>
+                    <span className="badge warn">Missing</span> No longer found at this path
+                  </>
+                )}
+              </td>
+              <td className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
+                {p.path ?? <span className="faint" title="You are not in this location's access groups.">hidden</span>}
+              </td>
+              <td>{p.location_name}</td>
+              <td className="faint" title={p.updated_at ?? ""}>
+                {p.updated_at ? `${p.status === "error" ? "checked" : "since"} ${relTime(p.updated_at)}` : "—"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -127,7 +180,7 @@ function Audit() {
       <div style={{ display: "flex", gap: 10 }}>
         <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label="Filter by action">
           <option value="">All actions</option>
-          {["auth.login", "auth.logout", "study.list", "study.open", "study.view_data", "study.view_trends", "study.access_denied", "annotation.create", "annotation.update", "annotation.delete", "admin.audit_view", "admin.rescan"].map((a) => (
+          {["auth.login", "auth.logout", "study.list", "study.open", "study.view_data", "study.view_trends", "study.access_denied", "annotation.create", "annotation.update", "annotation.delete", "admin.audit_view", "admin.problems_view", "admin.rescan"].map((a) => (
             <option key={a}>{a}</option>
           ))}
         </select>

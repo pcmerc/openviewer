@@ -7,6 +7,7 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
   const [providers, setProviders] = useState<{ id: string; label: string; login_path: string }[]>([]);
   const [user, setUser] = useState("clinician");
   const [groups, setGroups] = useState("openviewer-user, eeg-icu");
+  const [adminGroup, setAdminGroup] = useState("");
   const [err, setErr] = useState("");
   const params = new URLSearchParams(location.search);
   const loginError = params.get("login_error");
@@ -17,6 +18,8 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
       .then((c) => {
         setProviders(c.providers);
         setMode(c.mode);
+        if (c.dev_groups?.length) setGroups(c.dev_groups.join(", "));
+        setAdminGroup(c.dev_admin_group ?? "");
       })
       .catch(() => setMode("unconfigured"));
   }, []);
@@ -78,6 +81,10 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
               <div className="field">
                 <label htmlFor="g">Groups (comma separated)</label>
                 <input id="g" className="input" value={groups} onChange={(e) => setGroups(e.target.value)} />
+                <div className="faint" style={{ fontSize: 12 }}>
+                  Prefilled with the user role and every location's group.
+                  {adminGroup && <> Add <span className="mono">{adminGroup}</span> for the Admin page.</>}
+                </div>
               </div>
               {err && <div className="error-banner">{err}</div>}
               <button className="btn primary" style={{ height: 42 }} onClick={devLogin}>
