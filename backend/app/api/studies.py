@@ -56,7 +56,7 @@ def _open_files(study: Study, loc: Location) -> Recording:
 
 
 def writeback_enabled(loc: Location, study: Study) -> bool:
-    return loc.allow_comment_writeback and study.format == "persyst-lay"
+    return loc.allow_comment_writeback and study.format == "lay-dat"
 
 
 def study_summary(s: Study, loc: Location) -> dict:
@@ -292,7 +292,7 @@ def live_state(study_id: str, request: Request, p: Principal = Depends(current_p
 
 
 def _writeback(db: Session, loc: Location, study: Study) -> str | None:
-    if study.format != "persyst-lay":
+    if study.format != "lay-dat":
         # Formats such as EDF are not rewritten; comments live in the database
         # (and can be exported) so the original recording stays untouched.
         db.execute(

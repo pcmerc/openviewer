@@ -213,7 +213,7 @@ export default function CommentsPanel({
           </div>
           {!study.writeback_enabled && (
             <div className="faint" style={{ fontSize: 12 }}>
-              {study.format === "persyst-lay"
+              {study.format === "lay-dat"
                 ? "Write-back to the study file is disabled for this location."
                 : "Comments are stored in OpenViewer; the original recording file is not modified."}
             </div>

@@ -57,3 +57,47 @@ def test_audit_trigger_created_by_migration(app_env):
     with eng.connect() as conn:
         n = conn.execute(text("SELECT count(*) FROM pg_trigger WHERE tgname = 'audit_log_no_modify'")).scalar()
     assert n == 1
+
+
+def test_lay_format_id_renamed(app_env):
+    """Studies indexed under the previous .lay/.dat format id keep write-back."""
+    from alembic import command
+
+    from app.models import Study
+
+    eng = _engine(app_env)
+    command.upgrade(dbmod._alembic_config(), "0002")
+    with dbmod.session_factory()() as db:
+        db.add_all([
+            Study(location_id="icu", rel_path="old.lay", format="legacy-lay"),
+            Study(location_id="icu", rel_path="rec.edf", format="edf"),
+        ])
+        db.commit()
+    dbmod.migrate()
+    with eng.connect() as conn:
+        rows = dict(conn.execute(text("SELECT rel_path, format FROM studies")).all())
+    assert rows == {"old.lay": "lay-dat", "rec.edf": "edf"}
+
+
+def test_lay_format_id_downgrade_restores_previous_id(app_env):
+    """Rolling back to 0002 gives older releases the id they recognise."""
+    from alembic import command
+
+    from app.models import Study
+
+    eng = _engine(app_env)
+    dbmod.migrate()
+    with dbmod.session_factory()() as db:
+        db.add_all([
+            Study(location_id="icu", rel_path="a.lay", format="lay-dat"),
+            Study(location_id="icu", rel_path="b.edf", format="edf"),
+        ])
+        db.commit()
+    command.downgrade(dbmod._alembic_config(), "0002")
+    with eng.connect() as conn:
+        rows = dict(conn.execute(text("SELECT rel_path, format FROM studies")).all())
+    assert rows["b.edf"] == "edf"
+    assert rows["a.lay"].endswith("-lay")
+    dbmod.migrate()
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT format FROM studies WHERE rel_path = 'a.lay'")).scalar() == "lay-dat"

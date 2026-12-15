@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a synthetic Persyst-layout study (.lay + .dat) for testing.
+"""Generate a synthetic LAY/DAT study (.lay + .dat) for testing.
 
 Contains NO real patient data. Usage:
 

@@ -1,4 +1,4 @@
-"""Parsing and safe editing of Persyst-layout ``.lay`` files.
+"""Parsing and safe editing of LAY/DAT ``.lay`` header files.
 
 A ``.lay`` file is an INI-like text file. Sections used here:
 
@@ -19,7 +19,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-# Persyst files are commonly written on Windows; latin-1 round-trips every byte.
+# .lay files are commonly written on Windows; latin-1 round-trips every byte.
 ENCODING = "latin-1"
 _SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")

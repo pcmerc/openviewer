@@ -1,1 +1,1 @@
-"""OpenViewer: web-based review of Persyst-layout (.lay/.dat) EEG studies."""
+"""OpenViewer: web-based review of LAY/DAT (.lay + .dat) EEG studies."""
