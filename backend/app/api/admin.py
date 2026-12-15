@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..auth import ROLE_ADMIN, ROLE_DEV, Principal, require_roles
+from ..config import get_settings
 from ..db import get_db
 from ..models import AuditEvent, Study
 
@@ -20,7 +21,10 @@ def status(request: Request, p: Principal = Depends(require_roles(ROLE_ADMIN, RO
     counts: dict[str, dict[str, int]] = {}
     for loc_id, st, n in db.execute(select(Study.location_id, Study.status, func.count()).group_by(Study.location_id, Study.status)):
         counts.setdefault(loc_id, {})[st] = n
+    settings = get_settings()
     return {
+        "version": settings.version,
+        "revision": settings.revision[:12],
         "scanner": {
             "enabled": scanner is not None,
             "last_run": scanner.last_run.isoformat() if scanner and scanner.last_run else None,

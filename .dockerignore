@@ -1,10 +1,18 @@
+# Keep the build context small and free of secrets and study data.
 .git
+.github
 .venv
 **/__pycache__
+**/.pytest_cache
 **/node_modules
 frontend/dist
+backend/tests
+sample-data
 *.lay
 *.dat
 *.edf
 *.bdf
+*.db
 .env
+.env.*
+deploy/*.env
