@@ -16,6 +16,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Area | What it does |
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
+| Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment buttons. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |

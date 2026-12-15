@@ -24,6 +24,7 @@ export interface Prefs {
   playbackSpeed: number;
   commentSort: "asc" | "desc";
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
+  studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -42,6 +43,7 @@ export const DEFAULT_PREFS: Prefs = {
   playbackSpeed: 1,
   commentSort: "asc",
   channelLayouts: {},
+  studySort: "recent",
 };
 
 const KEY = "ov.prefs.v1";

@@ -26,6 +26,26 @@ export interface StudySummary {
   channel_count: number;
   updated_at: string | null;
   last_growth_at: string | null;
+  stage: "in_progress" | "complete" | null; // from the folder the study is in
+  review: { state: ReviewState; by: string | null; at: string | null };
+}
+
+export type ReviewState = "new" | "in_review" | "reviewed";
+
+export interface StudyFilters {
+  q: string;
+  location: string;
+  stage: "" | "in_progress" | "complete";
+  review: "" | "needs_review" | "in_review" | "reviewed";
+  sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+}
+
+export interface StudyCounts {
+  in_progress: number;
+  complete: number;
+  needs_review: number;
+  in_review: number;
+  reviewed: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -179,13 +199,14 @@ export const api = {
   devLogin: (username: string, groups: string[]) => request<void>("POST", "/auth/dev-login", { username, groups }),
   logout: () => request<{ logout_url: string }>("POST", "/auth/logout"),
 
-  studies: (q: string, location: string, background = false) =>
-    request<{ items: StudySummary[]; total: number; locations: { id: string; name: string }[] }>(
+  studies: (f: StudyFilters, background = false) =>
+    request<{ items: StudySummary[]; total: number; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> }>(
       "GET",
-      `/api/studies?${qs({ q, location })}`,
+      `/api/studies?${qs({ ...f, sort: f.sort === "recent" ? "" : f.sort })}`,
       undefined,
       { background },
     ),
+  setReview: (id: string, state: ReviewState) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/review`, { state }),
   study: (id: string) => request<StudyDetail>("GET", `/api/studies/${encodeURIComponent(id)}`),
   trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),
   async window(

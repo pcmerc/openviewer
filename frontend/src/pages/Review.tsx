@@ -3,14 +3,14 @@ import {
   StepBack, StepForward, Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type StudyDetail, type Trends } from "../api";
+import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
 import ChannelsPanel from "../components/ChannelsPanel";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
-import { Ctl, initials, maskName } from "../components/ui";
+import { Ctl, initials, maskName, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
 import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs } from "../prefs";
 import { navigate } from "../router";
@@ -34,6 +34,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [goto, setGoto] = useState<string | null>(null);
   const [editMontage, setEditMontage] = useState(false);
   const [montageRev, setMontageRev] = useState(0);
+  const toast = useToast();
+  const setReview = (state: ReviewState) =>
+    api
+      .setReview(id, state)
+      .then((r) => {
+        setStudy((cur) => (cur ? { ...cur, review: r.review } : cur));
+        if (state === "reviewed") toast("Study marked as reviewed");
+      })
+      .catch((e) => toast((e as Error).message, "warn"));
 
   const duration = study ? study.duration_seconds : 0;
   const tb = prefs.timebase;
@@ -230,6 +239,18 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           {prefs.showPatientNames ? <Eye size={15} /> : <EyeOff size={15} />}
         </button>
         <div className="spacer" />
+        <select
+          className={`select sm review-select ${study.review.state}`}
+          aria-label="Review state"
+          title={study.review.by ? `${study.review.state === "reviewed" ? "Reviewed" : "In review"} by ${study.review.by}` : "Shared review state"}
+          value={study.review.state}
+          disabled={!study.can_annotate}
+          onChange={(e) => setReview(e.target.value as ReviewState)}
+        >
+          <option value="new">Not reviewed</option>
+          <option value="in_review">In review</option>
+          <option value="reviewed">Reviewed ✓</option>
+        </select>
         {viewers.length > 0 && (
           <div className="viewers" title={`Also viewing: ${viewers.join(", ")}`}>
             <Users size={14} />

@@ -59,6 +59,12 @@ class Study(Base):
     aux_files: Mapped[list] = mapped_column(JSON, default=list)  # other files of the recording (basenames)
     format: Mapped[str] = mapped_column(String(32), default="")
 
+    # Review workflow, shared by everyone with access: new -> in_review -> reviewed.
+    review_state: Mapped[str] = mapped_column(String(16), default="new", server_default="new", index=True)
+    review_by_sub: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    review_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
     last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

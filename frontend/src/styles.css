@@ -334,3 +334,11 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius
 .deriv-row.head { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); font-weight: 600; padding: 2px 0 4px; }
 .deriv-row .select.sm { width: 100%; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
+.badge.ok { background: rgba(60, 207, 145, .14); color: var(--ok); }
+.ok-text { color: var(--ok); vertical-align: -2px; }
+.chip-n { margin-left: 6px; opacity: .7; font-variant-numeric: tabular-nums; }
+.review-control { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); font-size: 13.5px; }
+.review-control > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+.review-select { height: 34px; }
+.review-select.reviewed { color: var(--ok); }
+.review-select.in_review { color: var(--warn); }

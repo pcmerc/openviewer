@@ -7,6 +7,7 @@ import os
 import threading
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -14,7 +15,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles
 from ..config import get_settings
 from ..db import get_db
 from ..eeg import (
@@ -59,6 +60,41 @@ def writeback_enabled(loc: Location, study: Study) -> bool:
     return loc.allow_comment_writeback and study.format == "lay-dat"
 
 
+# Folder names that mark a recording's stage, e.g. client1/inprogress/... and client1/complete/...
+_STAGE_DIRS = {
+    "inprogress": "in_progress", "in-progress": "in_progress", "in_progress": "in_progress", "active": "in_progress",
+    "complete": "complete", "completed": "complete", "done": "complete", "finished": "complete",
+}
+REVIEW_STATES = ("new", "in_review", "reviewed")
+
+
+def study_stage(rel_path: str) -> str | None:
+    """"in_progress" or "complete" from the study's folders (nearest folder wins), else None."""
+    for part in reversed(rel_path.replace("\\", "/").split("/")[:-1]):
+        if (stage := _STAGE_DIRS.get(part.lower())) is not None:
+            return stage
+    return None
+
+
+_DATE_FORMATS = ("%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y", "%m/%d/%y", "%Y%m%d")
+
+
+def _recorded_key(s: Study) -> datetime:
+    """Recording date and time for sorting; header formats vary, so fall back to when it was found."""
+    for fmt in _DATE_FORMATS:
+        try:
+            d = datetime.strptime(s.test_date.strip(), fmt)
+        except ValueError:
+            continue
+        try:
+            h, m, *rest = (int(float(x)) for x in s.test_time.replace(".", ":").split(":")[:3])
+            d = d.replace(hour=h % 24, minute=m % 60, second=(rest[0] % 60) if rest else 0)
+        except (ValueError, TypeError):
+            pass
+        return d.replace(tzinfo=timezone.utc)
+    return aware(s.first_seen) if s.first_seen else datetime.min.replace(tzinfo=timezone.utc)
+
+
 def study_summary(s: Study, loc: Location) -> dict:
     return {
         "id": s.id,
@@ -73,6 +109,12 @@ def study_summary(s: Study, loc: Location) -> dict:
         "channel_count": s.channel_count,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         "last_growth_at": s.last_growth_at.isoformat() if s.last_growth_at else None,
+        "stage": study_stage(s.rel_path),
+        "review": {
+            "state": s.review_state or "new",
+            "by": s.review_by_name or None,
+            "at": s.review_at.isoformat() if s.review_at else None,
+        },
     }
 
 
@@ -81,31 +123,82 @@ def list_studies(
     request: Request,
     q: str = Query("", max_length=100),
     location: str = Query("", max_length=64),
+    stage: Literal["", "in_progress", "complete"] = "",
+    review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
+    sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     p: Principal = Depends(current_principal),
     db: Session = Depends(get_db),
 ):
-    locs = {k: v for k, v in _locations(request).items() if p.can_access(v)}
-    if location:
-        locs = {k: v for k, v in locs.items() if k == location}
+    allowed = {k: v for k, v in _locations(request).items() if p.can_access(v)}
+    locs = {k: v for k, v in allowed.items() if k == location} if location else allowed
+    all_locations = [{"id": l.id, "name": l.name} for l in allowed.values()]
     if not locs:
-        return {"items": [], "total": 0, "locations": []}
+        return {"items": [], "total": 0, "locations": all_locations, "counts": {}}
     stmt = select(Study).where(Study.location_id.in_(list(locs)))
     if not include_missing:
         stmt = stmt.where(Study.status != "missing")
     if q:
         like = f"%{q.replace('%', '').replace('_', '')}%"
         stmt = stmt.where(or_(Study.patient_name.ilike(like), Study.patient_id.ilike(like), Study.test_date.ilike(like)))
-    rows = db.scalars(stmt.order_by(Study.updated_at.desc())).all()
+    rows = list(db.scalars(stmt.order_by(Study.updated_at.desc())).all())
+    stages = {s.id: study_stage(s.rel_path) for s in rows}
+    needs = lambda s: s.status == "ok" and s.review_state != "reviewed"  # noqa: E731
+    # Counts for the filter chips, before the stage and review filters.
+    counts = {
+        "in_progress": sum(1 for s in rows if stages[s.id] == "in_progress"),
+        "complete": sum(1 for s in rows if stages[s.id] == "complete"),
+        "needs_review": sum(1 for s in rows if needs(s)),
+        "in_review": sum(1 for s in rows if s.review_state == "in_review"),
+        "reviewed": sum(1 for s in rows if s.review_state == "reviewed"),
+    }
+    if stage:
+        rows = [s for s in rows if stages[s.id] == stage]
+    if review == "needs_review":
+        rows = [s for s in rows if needs(s)]
+    elif review:
+        rows = [s for s in rows if (s.review_state or "new") == review]
+    if sort == "recorded_desc":
+        rows.sort(key=_recorded_key, reverse=True)
+    elif sort == "recorded_asc":
+        rows.sort(key=_recorded_key)
+    elif sort == "name":
+        rows.sort(key=lambda s: (s.patient_name or "\uffff").lower())
+    elif sort == "duration":
+        rows.sort(key=lambda s: s.duration_seconds, reverse=True)
     audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
     page = rows[offset: offset + limit]
     return {
         "items": [study_summary(s, locs[s.location_id]) for s in page],
         "total": len(rows),
-        "locations": [{"id": l.id, "name": l.name} for l in locs.values()],
+        "locations": all_locations,
+        "counts": counts,
     }
+
+
+class ReviewIn(BaseModel):
+    state: Literal["new", "in_review", "reviewed"]
+
+
+@router.put("/studies/{study_id}/review")
+def set_review(
+    study_id: str, body: ReviewIn, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    """Set the shared review state (start review, mark reviewed, reopen)."""
+    study, loc = load_study(db, request, p, study_id)
+    before = study.review_state
+    study.review_state = body.state
+    if body.state == "new":
+        study.review_by_sub, study.review_by_name, study.review_at = "", "", None
+    else:
+        study.review_by_sub, study.review_by_name, study.review_at = p.sub, p.display, datetime.now(timezone.utc)
+    db.commit()
+    audit.record(p.sub, "study.review", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"before": before, "after": body.state})
+    return study_summary(study, loc)
 
 
 @router.get("/studies/{study_id}")
