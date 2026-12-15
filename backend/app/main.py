@@ -1,0 +1,107 @@
+"""FastAPI application factory."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import db as dbmod
+from .api import admin, auth_routes, studies
+from .config import get_settings
+from .locations import load_locations
+from .scanner import Scanner
+
+log = logging.getLogger("openviewer")
+access_log = logging.getLogger("openviewer.access")
+
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
+    "frame-ancestors 'none'; form-action 'self'"
+)
+
+
+def create_app(start_scanner: bool | None = None) -> FastAPI:
+    settings = get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        dbmod.init_engine(settings.database_url)
+        dbmod.create_schema()
+        app.state.locations = load_locations(settings.locations_file)
+        app.state.scanner = None
+        run = settings.scanner_enabled if start_scanner is None else start_scanner
+        if run:
+            app.state.scanner = Scanner(dbmod.session_factory, app.state.locations, settings.scan_interval_seconds)
+            app.state.scanner.start()
+        log.info("started: %d location(s), auth=%s", len(app.state.locations),
+                 "cognito" if settings.cognito_configured else ("dev" if settings.dev_auth_enabled else "none"))
+        yield
+        if app.state.scanner:
+            app.state.scanner.stop()
+
+    docs = settings.environment != "production"
+    app = FastAPI(
+        title="OpenViewer",
+        lifespan=lifespan,
+        docs_url="/api/docs" if docs else None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json" if docs else None,
+    )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        t0 = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("unhandled error on %s %s", request.method, request.url.path)
+            response = JSONResponse({"detail": "internal error"}, status_code=500)
+        h = response.headers
+        h["Content-Security-Policy"] = CSP
+        h["X-Content-Type-Options"] = "nosniff"
+        h["X-Frame-Options"] = "DENY"
+        h["Referrer-Policy"] = "no-referrer"
+        h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        h["Cross-Origin-Opener-Policy"] = "same-origin"
+        if settings.cookie_secure:
+            h["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        path = request.url.path
+        if path.startswith(("/api/", "/auth/")):
+            h["Cache-Control"] = "no-store"  # PHI must not be cached by browsers or proxies
+            h["Pragma"] = "no-cache"
+        # Query strings are not logged: they can contain patient search terms.
+        access_log.info("%s %s %d %.0fms", request.method, path, response.status_code, (time.perf_counter() - t0) * 1000)
+        return response
+
+    app.include_router(auth_routes.router)
+    app.include_router(studies.router)
+    app.include_router(admin.router)
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz():
+        return {"ok": True}
+
+    static = settings.static_dir
+    if static and os.path.isdir(static):
+        index = os.path.join(static, "index.html")
+        if os.path.isdir(os.path.join(static, "assets")):
+            app.mount("/assets", StaticFiles(directory=os.path.join(static, "assets")), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa(path: str):
+            if path.startswith(("api/", "auth/")):
+                return JSONResponse({"detail": "not found"}, status_code=404)
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+app = create_app()

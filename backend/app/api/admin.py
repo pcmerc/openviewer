@@ -1,0 +1,76 @@
+"""System status (admin, dev) and audit log (admin). No PHI is returned here."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .. import audit
+from ..auth import ROLE_ADMIN, ROLE_DEV, Principal, require_roles
+from ..db import get_db
+from ..models import AuditEvent, Study
+
+router = APIRouter(prefix="/api/admin")
+
+
+@router.get("/status")
+def status(request: Request, p: Principal = Depends(require_roles(ROLE_ADMIN, ROLE_DEV)), db: Session = Depends(get_db)):
+    scanner = request.app.state.scanner
+    counts: dict[str, dict[str, int]] = {}
+    for loc_id, st, n in db.execute(select(Study.location_id, Study.status, func.count()).group_by(Study.location_id, Study.status)):
+        counts.setdefault(loc_id, {})[st] = n
+    return {
+        "scanner": {
+            "enabled": scanner is not None,
+            "last_run": scanner.last_run.isoformat() if scanner and scanner.last_run else None,
+            "last_stats": scanner.last_stats if scanner else {},
+        },
+        "locations": [
+            {
+                "id": l.id, "name": l.name, "path": l.path, "groups": sorted(l.groups),
+                "allow_comment_writeback": l.allow_comment_writeback, "studies": counts.get(l.id, {}),
+            }
+            for l in request.app.state.locations.values()
+        ],
+    }
+
+
+@router.post("/rescan", status_code=202)
+def rescan(request: Request, p: Principal = Depends(require_roles(ROLE_ADMIN))):
+    if request.app.state.scanner:
+        request.app.state.scanner.trigger()
+    audit.record(p.sub, "admin.rescan", actor_name=p.display, ip=p.ip)
+    return {"ok": True}
+
+
+@router.get("/audit")
+def audit_log(
+    actor: str = Query("", max_length=200),
+    action: str = Query("", max_length=64),
+    study_id: str = Query("", max_length=36),
+    before_id: int | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    p: Principal = Depends(require_roles(ROLE_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    stmt = select(AuditEvent)
+    if actor:
+        stmt = stmt.where((AuditEvent.actor == actor) | (AuditEvent.actor_name == actor))
+    if action:
+        stmt = stmt.where(AuditEvent.action == action)
+    if study_id:
+        stmt = stmt.where(AuditEvent.study_id == study_id)
+    if before_id:
+        stmt = stmt.where(AuditEvent.id < before_id)
+    rows = db.scalars(stmt.order_by(AuditEvent.id.desc()).limit(limit)).all()
+    audit.record(p.sub, "admin.audit_view", actor_name=p.display, ip=p.ip, detail={"filters": {"actor": bool(actor), "action": action}})
+    return {
+        "items": [
+            {
+                "id": e.id, "at": e.at.isoformat(), "actor": e.actor, "actor_name": e.actor_name, "action": e.action,
+                "study_id": e.study_id, "outcome": e.outcome, "ip": e.ip, "detail": e.detail,
+            }
+            for e in rows
+        ]
+    }

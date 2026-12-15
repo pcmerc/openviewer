@@ -1,0 +1,345 @@
+"""Study catalog, waveform data, trends and annotations."""
+
+from __future__ import annotations
+
+import base64
+import os
+import threading
+from collections import OrderedDict
+from datetime import datetime, timezone
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from .. import audit
+from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_roles
+from ..config import get_settings
+from ..datfile import sample_count
+from ..db import get_db
+from ..eeg import MONTAGES, compute_trends, render_window
+from ..layfile import LayError, dat_path_for, read_lay, sanitize_comment_text
+from ..locations import Location
+from ..models import Annotation, Study
+from ..writeback import WritebackError, write_annotations
+
+router = APIRouter(prefix="/api")
+
+CATEGORIES = ["Possible seizure", "Seizure", "Spike", "Sharp wave", "Artifact", "Event", "Note"]
+
+
+def _locations(request: Request) -> dict[str, Location]:
+    return request.app.state.locations
+
+
+def load_study(db: Session, request: Request, p: Principal, study_id: str) -> tuple[Study, Location]:
+    """Fetch a study the principal may access; respond 404 otherwise (no existence leak)."""
+    study = db.get(Study, study_id) if len(study_id) <= 36 else None
+    loc = _locations(request).get(study.location_id) if study else None
+    if study is None or loc is None or not p.can_access(loc):
+        if study is not None:
+            audit.record(p.sub, "study.access_denied", actor_name=p.display, study_id=study.id, outcome="denied", ip=p.ip)
+        raise HTTPException(404, "study not found")
+    return study, loc
+
+
+def _open_files(study: Study, loc: Location):
+    lay = os.path.join(loc.path, study.rel_path)
+    if not loc.contains(lay) or os.path.islink(lay):
+        raise HTTPException(404, "study not found")
+    try:
+        info, _ = read_lay(lay)
+    except (OSError, LayError):
+        raise HTTPException(409, "study files unavailable") from None
+    dat = dat_path_for(lay, info)
+    if not loc.contains(dat) or os.path.islink(dat) or not os.path.isfile(dat):
+        raise HTTPException(409, "study data unavailable")
+    return info, dat
+
+
+def study_summary(s: Study, loc: Location) -> dict:
+    return {
+        "id": s.id,
+        "location": {"id": loc.id, "name": loc.name},
+        "status": s.status,
+        "patient_name": s.patient_name,
+        "patient_id": s.patient_id,
+        "test_date": s.test_date,
+        "test_time": s.test_time,
+        "duration_seconds": round(s.duration_seconds, 3),
+        "sampling_rate": s.sampling_rate,
+        "channel_count": s.channel_count,
+        "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+    }
+
+
+@router.get("/studies")
+def list_studies(
+    request: Request,
+    q: str = Query("", max_length=100),
+    location: str = Query("", max_length=64),
+    include_missing: bool = False,
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    p: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+):
+    locs = {k: v for k, v in _locations(request).items() if p.can_access(v)}
+    if location:
+        locs = {k: v for k, v in locs.items() if k == location}
+    if not locs:
+        return {"items": [], "total": 0, "locations": []}
+    stmt = select(Study).where(Study.location_id.in_(list(locs)))
+    if not include_missing:
+        stmt = stmt.where(Study.status != "missing")
+    if q:
+        like = f"%{q.replace('%', '').replace('_', '')}%"
+        stmt = stmt.where(or_(Study.patient_name.ilike(like), Study.patient_id.ilike(like), Study.test_date.ilike(like)))
+    rows = db.scalars(stmt.order_by(Study.updated_at.desc())).all()
+    audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
+    page = rows[offset: offset + limit]
+    return {
+        "items": [study_summary(s, locs[s.location_id]) for s in page],
+        "total": len(rows),
+        "locations": [{"id": l.id, "name": l.name} for l in locs.values()],
+    }
+
+
+@router.get("/studies/{study_id}")
+def get_study(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    study, loc = load_study(db, request, p, study_id)
+    info, dat = _open_files(study, loc)
+    n = sample_count(dat, info)
+    audit.record(p.sub, "study.open", actor_name=p.display, study_id=study.id, ip=p.ip)
+    pt = info.patient
+    return {
+        **study_summary(study, loc),
+        "duration_seconds": n / info.sampling_rate,
+        "total_samples": n,
+        "patient": {
+            "name": study.patient_name,
+            "id": pt.get("ID", ""),
+            "sex": pt.get("Sex", ""),
+            "birth_date": pt.get("BirthDate", ""),
+        },
+        "channels": [lbl for lbl, _ in info.channels],
+        "montages": [{"id": k, "name": v} for k, v in MONTAGES.items()],
+        "sample_times": [[s, t] for s, t in info.sample_times[:10000]],
+        "writeback_enabled": loc.allow_comment_writeback,
+        "categories": CATEGORIES,
+        "can_annotate": bool(p.roles & {ROLE_USER, ROLE_ADMIN}),
+    }
+
+
+@router.get("/studies/{study_id}/data")
+def get_data(
+    study_id: str,
+    request: Request,
+    start: float = Query(0.0, ge=0),
+    duration: float = Query(10.0, gt=0),
+    montage: Literal["referential", "average", "double_banana", "transverse"] = "referential",
+    lff: float | None = Query(None, gt=0, le=100),
+    hff: float | None = Query(None, gt=0, le=1000),
+    notch: int | None = Query(None),
+    max_points: int = Query(4000, ge=16),
+    p: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+):
+    s = get_settings()
+    if notch not in (None, 50, 60):
+        raise HTTPException(422, "notch must be 50 or 60")
+    if duration > s.max_window_seconds:
+        raise HTTPException(422, f"duration must be <= {s.max_window_seconds}")
+    max_points = min(max_points, s.max_points_per_channel)
+    study, loc = load_study(db, request, p, study_id)
+    info, dat = _open_files(study, loc)
+    w = render_window(dat, info, start, duration, montage, lff, hff, notch, max_points)
+    audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+    return {
+        "labels": w.labels,
+        "start_sample": w.first_sample,
+        "n_samples": w.n_samples,
+        "sampling_rate": info.sampling_rate,
+        "total_samples": w.total_samples,
+        "decimated": w.decimated,
+        "points": int(w.data.shape[1]),
+        "encoding": "float32-le-base64",
+        "data": base64.b64encode(w.data.astype("<f4").tobytes()).decode(),
+    }
+
+
+_trend_cache: OrderedDict[tuple, dict] = OrderedDict()
+_trend_lock = threading.Lock()
+
+
+@router.get("/studies/{study_id}/trends")
+def get_trends(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    study, loc = load_study(db, request, p, study_id)
+    info, dat = _open_files(study, loc)
+    key = (study.id, os.path.getsize(dat), study.lay_sha256)
+    with _trend_lock:
+        cached = _trend_cache.get(key)
+    if cached is None:
+        cached = compute_trends(dat, info)
+        with _trend_lock:
+            _trend_cache[key] = cached
+            while len(_trend_cache) > 32:
+                _trend_cache.popitem(last=False)
+    audit.record(p.sub, "study.view_trends", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+    return cached
+
+
+# ------------------------------------------------------------------ annotations
+
+
+def annotation_out(a: Annotation, p: Principal) -> dict:
+    editable = a.origin == "app" and (a.created_by == p.sub or ROLE_ADMIN in p.roles) and bool(p.roles & {ROLE_USER, ROLE_ADMIN})
+    return {
+        "id": a.id,
+        "origin": a.origin,
+        "onset": a.onset,
+        "duration": a.duration,
+        "category": a.category,
+        "text": a.text,
+        "author": "Study file" if a.origin == "file" else (a.author_name or "Unknown"),
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+        "updated_at": a.updated_at.isoformat() if a.updated_at else None,
+        "writeback_state": a.writeback_state,
+        "editable": editable,
+    }
+
+
+class AnnotationIn(BaseModel):
+    onset: float = Field(ge=0, le=10_000_000)
+    duration: float = Field(0.0, ge=0, le=86_400)
+    category: str = Field("", max_length=40)
+    text: str = Field("", max_length=2000)
+
+    @field_validator("category")
+    @classmethod
+    def _cat(cls, v: str) -> str:
+        if v and v not in CATEGORIES:
+            raise ValueError("unknown category")
+        return v
+
+
+class AnnotationPatch(BaseModel):
+    onset: float | None = Field(None, ge=0, le=10_000_000)
+    duration: float | None = Field(None, ge=0, le=86_400)
+    category: str | None = Field(None, max_length=40)
+    text: str | None = Field(None, max_length=2000)
+
+    @field_validator("category")
+    @classmethod
+    def _cat(cls, v: str | None) -> str | None:
+        if v and v not in CATEGORIES:
+            raise ValueError("unknown category")
+        return v
+
+
+def _writeback(db: Session, loc: Location, study: Study) -> str | None:
+    try:
+        write_annotations(db, loc, study)
+        return None
+    except WritebackError:
+        return "Saved, but the comment could not be written to the study file yet. It will be retried."
+
+
+@router.get("/studies/{study_id}/annotations")
+def list_annotations(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    study, _ = load_study(db, request, p, study_id)
+    rows = db.scalars(
+        select(Annotation).where(Annotation.study_id == study.id, Annotation.deleted.is_(False)).order_by(Annotation.onset)
+    ).all()
+    return {"items": [annotation_out(a, p) for a in rows]}
+
+
+@router.post("/studies/{study_id}/annotations", status_code=201)
+def create_annotation(
+    study_id: str, body: AnnotationIn, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    study, loc = load_study(db, request, p, study_id)
+    s = get_settings()
+    text = sanitize_comment_text(body.text, s.annotation_text_max)
+    if not text and not body.category:
+        raise HTTPException(422, "category or text is required")
+    a = Annotation(
+        study_id=study.id, origin="app", onset=round(body.onset, 3), duration=round(body.duration, 3),
+        category=body.category, text=text, created_by=p.sub, author_name=p.display, updated_by=p.sub,
+    )
+    db.add(a)
+    db.commit()
+    audit.record(p.sub, "annotation.create", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"annotation_id": a.id})
+    warning = _writeback(db, loc, study)
+    db.refresh(a)
+    return {"annotation": annotation_out(a, p), "warning": warning}
+
+
+def _load_annotation(db: Session, request: Request, p: Principal, annotation_id: str) -> tuple[Annotation, Study, Location]:
+    a = db.get(Annotation, annotation_id) if len(annotation_id) <= 36 else None
+    if a is None or a.deleted:
+        raise HTTPException(404, "annotation not found")
+    study, loc = load_study(db, request, p, a.study_id)
+    if a.origin != "app":
+        raise HTTPException(403, "comments from the study file are read-only")
+    if a.created_by != p.sub and ROLE_ADMIN not in p.roles:
+        raise HTTPException(403, "only the author or an admin can change this comment")
+    return a, study, loc
+
+
+@router.patch("/annotations/{annotation_id}")
+def update_annotation(
+    annotation_id: str, body: AnnotationPatch, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    a, study, loc = _load_annotation(db, request, p, annotation_id)
+    before = {"onset": a.onset, "duration": a.duration, "category": a.category}
+    if body.onset is not None:
+        a.onset = round(body.onset, 3)
+    if body.duration is not None:
+        a.duration = round(body.duration, 3)
+    if body.category is not None:
+        a.category = body.category
+    if body.text is not None:
+        a.text = sanitize_comment_text(body.text, get_settings().annotation_text_max)
+    if not a.text and not a.category:
+        raise HTTPException(422, "category or text is required")
+    a.updated_by = p.sub
+    a.updated_at = datetime.now(timezone.utc)
+    a.writeback_state = "pending"
+    db.commit()
+    audit.record(p.sub, "annotation.update", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"annotation_id": a.id, "before": before})
+    warning = _writeback(db, loc, study)
+    db.refresh(a)
+    return {"annotation": annotation_out(a, p), "warning": warning}
+
+
+@router.delete("/annotations/{annotation_id}")
+def delete_annotation(
+    annotation_id: str, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    a, study, loc = _load_annotation(db, request, p, annotation_id)
+    a.deleted = True  # soft delete: history is kept for audit
+    a.updated_by = p.sub
+    a.updated_at = datetime.now(timezone.utc)
+    a.writeback_state = "pending"
+    db.commit()
+    audit.record(p.sub, "annotation.delete", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"annotation_id": a.id})
+    return {"warning": _writeback(db, loc, study)}
+
+
+@router.post("/studies/{study_id}/annotations/sync")
+def retry_writeback(
+    study_id: str, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    study, loc = load_study(db, request, p, study_id)
+    warning = _writeback(db, loc, study)
+    audit.record(p.sub, "annotation.sync", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 outcome="failure" if warning else "success")
+    return {"warning": warning}
