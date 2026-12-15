@@ -16,10 +16,13 @@ Many clinicians can review and comment on the same study at the same time.
 | Area | What it does |
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
+| Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
-| Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. |
+| Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment buttons. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
-| Comments | Categories, durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
+| Comments | Categories (a standard list managed by admins), durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Reports and export | Printable study report (patient and recording details, review state, all comments) from the study list or the review screen. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
 | Roles | `admin` (audit log, system status, rescan), `user` (review + comment), `dev` (API access to system status only, no Admin page). |
@@ -171,12 +174,16 @@ two different locations are not followed.
 ## HIPAA-relevant controls
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
-  row per user and study every 5 min), comment changes and admin actions. A
+  row per user and study every 5 min), report views, EDF exports (range and
+  whether they were anonymized), comment changes and admin actions. A
   database trigger makes the table append-only. Stream it to CloudWatch / S3
   Object Lock for long-term retention.
 * Automatic logoff after 15 minutes of inactivity, enforced on the server,
   with a 60-second warning in the UI. Background polling does not keep a
   session alive.
+* EDF exports are anonymized unless the user unticks it: patient name, MRN,
+  birth date and recording date are replaced as EDF+ prescribes. Comment
+  text is exported as written. Download file names carry only a study id.
 * No PHI in application logs: query strings and file paths are never logged,
   and errors carry no file content.
 * `Cache-Control: no-store` on all API responses, a strict CSP
@@ -347,6 +354,5 @@ order, depend on getting sample files to validate against:
   reduction, rhythmicity spectrogram, topographic maps) are not implemented.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.
-* Video synchronization, custom montage editor and shared "standard comments"
-  configuration.
+* Video synchronization.
 * Rate limiting is expected at the ALB / WAF.

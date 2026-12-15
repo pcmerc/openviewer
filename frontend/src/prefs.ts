@@ -1,6 +1,13 @@
 // Per-browser display preferences. Contains no PHI.
 import { useEffect, useState } from "react";
 
+/** Per-montage channel display: order, hidden channels and sensitivity overrides (µV/mm). */
+export interface ChannelLayout {
+  order: string[];
+  hidden: string[];
+  sens: Record<string, number>;
+}
+
 export interface Prefs {
   theme: "dark" | "light" | "system";
   montage: string;
@@ -16,6 +23,8 @@ export interface Prefs {
   showTrends: boolean;
   playbackSpeed: number;
   commentSort: "asc" | "desc";
+  channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
+  studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -33,6 +42,8 @@ export const DEFAULT_PREFS: Prefs = {
   showTrends: true,
   playbackSpeed: 1,
   commentSort: "asc",
+  channelLayouts: {},
+  studySort: "recent",
 };
 
 const KEY = "ov.prefs.v1";

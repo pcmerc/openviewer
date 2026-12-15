@@ -1,5 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Annotation, StudyDetail, WindowData } from "../api";
+import { layoutRows } from "../channels";
+import type { ChannelLayout } from "../prefs";
 import { fmtTime } from "../time";
 import { commentColor } from "./ui";
 
@@ -27,16 +29,43 @@ interface Props {
   onPick: (t: number) => void;
   onSize: (plotWidth: number) => void;
   drawTick: number;
+  layout?: ChannelLayout;
+  onLabels?: (labels: string[]) => void;
+}
+
+/** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
+interface Measure {
+  label: string;
+  tA: number;
+  vA: number;
+  tB: number;
+  vB: number;
+}
+
+function fmtDt(s: number): string {
+  return s >= 1 ? `${s.toFixed(2)} s` : `${Math.round(s * 1000)} ms`;
 }
 
 function css(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick }: Props) {
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
+  const [measure, setMeasure] = useState<Measure | null>(null);
+  // Geometry of the last draw, used to turn mouse positions into time, channel and µV.
+  const geom = useRef<{ rows: { label: string; base: number; scale: number }[]; rowH: number; plotH: number }>({ rows: [], rowH: 0, plotH: 0 });
+  const lastLabels = useRef("");
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMeasure(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     const el = wrap.current!;
@@ -104,18 +133,34 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     const k0 = Math.floor(t0 / v.timebase);
     const chunks = [getChunk(k0), getChunk(k0 + 1)];
     const labels = chunks.find(Boolean)?.labels ?? [];
-    const n = Math.max(1, labels.length);
+    const joined = labels.join("\u0000");
+    if (labels.length && joined !== lastLabels.current) {
+      lastLabels.current = joined;
+      queueMicrotask(() => onLabels?.(labels));
+    }
+    const rows = layoutRows(labels, layout);
+    const n = Math.max(1, rows.length);
     const rowH = plotH / n;
-    const scale = PX_PER_MM / v.sensitivity; // px per µV
+    const scaleOf = (r: { sens: number | null }) => PX_PER_MM / (r.sens ?? v.sensitivity); // px per µV
+    geom.current = { rows: rows.map((r, k) => ({ label: r.label, base: rowH * (k + 0.5), scale: scaleOf(r) })), rowH, plotH };
 
     // labels + baselines
-    ctx.font = `600 11.5px ${css("--font")}`;
     ctx.textBaseline = "middle";
-    for (let i = 0; i < labels.length; i++) {
-      const y = rowH * (i + 0.5);
+    for (let k = 0; k < rows.length; k++) {
+      const y = rowH * (k + 0.5);
       ctx.fillStyle = label;
       ctx.textAlign = "right";
-      ctx.fillText(labels[i], GUTTER - 12, y);
+      ctx.font = `600 11.5px ${css("--font")}`;
+      if (rows[k].sens !== null && rowH >= 22) {
+        ctx.fillText(rows[k].label, GUTTER - 12, y - 6);
+        ctx.font = `500 9.5px ${css("--font")}`;
+        ctx.fillStyle = css("--accent");
+        ctx.fillText(`${rows[k].sens} µV/mm`, GUTTER - 12, y + 7);
+      } else {
+        // Too little room for a second line: mark a sensitivity override by colour.
+        if (rows[k].sens !== null) ctx.fillStyle = css("--accent");
+        ctx.fillText(rows[k].label, GUTTER - 12, y);
+      }
     }
     ctx.strokeStyle = major;
     ctx.beginPath();
@@ -147,9 +192,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
         i1 = Math.min(P - 1, Math.ceil((t1 - cStart) * fs) + 1);
       }
       if (i1 <= i0) continue;
-      for (let ch = 0; ch < d.channels.length; ch++) {
-        const arr = d.channels[ch];
-        const base = rowH * (ch + 0.5);
+      for (let k = 0; k < rows.length; k++) {
+        const arr = d.channels[rows[k].i];
+        if (!arr) continue;
+        const base = rowH * (k + 0.5);
+        const scale = scaleOf(rows[k]);
         ctx.beginPath();
         for (let i = i0; i <= i1; i++) {
           const x = xOf(timeAt(i));
@@ -199,6 +246,45 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.setLineDash([]);
     }
 
+    // caliper measurement
+    const mrow = measure && geom.current.rows.find((r) => r.label === measure.label);
+    if (measure && mrow) {
+      const xA = xOf(measure.tA), xB = xOf(measure.tB);
+      const yA = mrow.base + measure.vA * mrow.scale, yB = mrow.base + measure.vB * mrow.scale;
+      const acc = css("--accent");
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(GUTTER, 0, plotW, plotH);
+      ctx.clip();
+      ctx.strokeStyle = acc;
+      ctx.fillStyle = acc + "22";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.fillRect(Math.min(xA, xB), Math.min(yA, yB), Math.abs(xB - xA), Math.abs(yB - yA));
+      ctx.strokeRect(Math.round(Math.min(xA, xB)) + 0.5, Math.round(Math.min(yA, yB)) + 0.5, Math.abs(xB - xA), Math.abs(yB - yA));
+      ctx.setLineDash([]);
+      const dt = Math.abs(measure.tB - measure.tA);
+      const dv = Math.abs(measure.vB - measure.vA);
+      const parts = [measure.label, `Δt ${fmtDt(dt)}`];
+      if (dt > 0.005) parts.push(`${(1 / dt).toFixed(1)} Hz`);
+      parts.push(`ΔV ${dv < 10 ? dv.toFixed(1) : Math.round(dv)} µV`);
+      const text = parts.join("  ·  ");
+      ctx.font = `600 11.5px ${css("--font")}`;
+      const tw = ctx.measureText(text).width + 16;
+      const bx = Math.min(Math.max(GUTTER + 4, Math.max(xA, xB) + 8), w - tw - 4);
+      const by = Math.max(4, Math.min(Math.min(yA, yB) - 26, plotH - 26));
+      ctx.fillStyle = css("--surface");
+      ctx.strokeStyle = acc;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, 22, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = css("--text");
+      ctx.textAlign = "left";
+      ctx.fillText(text, bx + 8, by + 11.5);
+      ctx.restore();
+    }
+
     // time axis
     ctx.fillStyle = css("--bg-2");
     ctx.fillRect(0, plotH, w, AXIS);
@@ -237,11 +323,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.fillText("1 s", x + pxPerSec / 2, y - 9);
     }
 
-    if (!labels.length) {
+    if (!labels.length || !rows.length) {
       ctx.fillStyle = label;
       ctx.font = `500 13px ${css("--font")}`;
       ctx.textAlign = "center";
-      ctx.fillText("Loading waveforms…", GUTTER + plotW / 2, plotH / 2);
+      ctx.fillText(labels.length ? "All channels are hidden. Use Channels to show them." : "Loading waveforms…", GUTTER + plotW / 2, plotH / 2);
     }
   };
 
@@ -251,18 +337,39 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version, drawTick]);
 
+  // Click: place the comment cursor. Drag on a channel: measure time, frequency and amplitude.
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const r = wrap.current!.getBoundingClientRect();
+    const x0 = e.clientX - r.left, y0 = e.clientY - r.top;
+    const g = geom.current;
+    if (x0 < GUTTER || y0 > g.plotH || !g.rows.length) return;
+    const v = viewRef.current ?? view;
+    const timeAt = (x: number) => v.t + ((x - GUTTER) / (r.width - GUTTER)) * v.timebase;
+    const row = g.rows[Math.min(g.rows.length - 1, Math.max(0, Math.floor(y0 / g.rowH)))];
+    const valAt = (y: number) => (y - row.base) / row.scale;
+    let moved = false;
+    const move = (ev: MouseEvent) => {
+      const x = Math.max(GUTTER, Math.min(r.width, ev.clientX - r.left)), y = Math.max(0, Math.min(g.plotH, ev.clientY - r.top));
+      if (!moved && Math.hypot(x - x0, y - y0) < 4) return;
+      moved = true;
+      setMeasure({ label: row.label, tA: timeAt(x0), vA: valAt(y0), tB: timeAt(x), vB: valAt(y) });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (!moved) {
+        setMeasure(null);
+        onPick(timeAt(x0));
+      }
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    e.preventDefault();
+  };
+
   return (
-    <div
-      className="eeg"
-      ref={wrap}
-      onClick={(e) => {
-        const r = wrap.current!.getBoundingClientRect();
-        const x = e.clientX - r.left;
-        if (x < GUTTER) return;
-        const v = viewRef.current ?? view;
-        onPick(v.t + ((x - GUTTER) / (r.width - GUTTER)) * v.timebase);
-      }}
-    >
+    <div className="eeg" ref={wrap} onMouseDown={onMouseDown}>
       <canvas ref={canvas} aria-label="EEG waveform display" role="img" />
     </div>
   );

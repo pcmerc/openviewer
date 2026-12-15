@@ -14,6 +14,24 @@ def _engine(app_env):
     return dbmod.init_engine(app_env["OV_DATABASE_URL"])
 
 
+def _insert_old_studies(eng, rows):
+    """Insert studies with only the columns of the original schema (revision 0001),
+    so the test keeps working as later migrations add columns to the model."""
+    from uuid import uuid4
+
+    now = "2026-01-01 00:00:00+00:00"  # a string: sqlite3's datetime adapter is deprecated
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO studies (id, location_id, rel_path, status, patient_name, patient_id, patient_sex,"
+                " birth_date, test_date, test_time, sampling_rate, channel_count, duration_seconds, primary_mtime_ns,"
+                " primary_sha256, data_size, aux_files, format, annotations_rev, first_seen, updated_at)"
+                " VALUES (:id, 'icu', :rel, 'ok', '', '', '', '', '', '', 0, 0, 0, 0, '', 0, '[]', :fmt, 0, :now, :now)"
+            ),
+            [{"id": str(uuid4()), "rel": rel, "fmt": fmt, "now": now} for rel, fmt in rows],
+        )
+
+
 def test_migrations_match_models(app_env):
     eng = _engine(app_env)
     dbmod.migrate()
@@ -63,16 +81,9 @@ def test_lay_format_id_renamed(app_env):
     """Studies indexed under the previous .lay/.dat format id keep write-back."""
     from alembic import command
 
-    from app.models import Study
-
     eng = _engine(app_env)
     command.upgrade(dbmod._alembic_config(), "0002")
-    with dbmod.session_factory()() as db:
-        db.add_all([
-            Study(location_id="icu", rel_path="old.lay", format="legacy-lay"),
-            Study(location_id="icu", rel_path="rec.edf", format="edf"),
-        ])
-        db.commit()
+    _insert_old_studies(eng, [("old.lay", "legacy-lay"), ("rec.edf", "edf")])
     dbmod.migrate()
     with eng.connect() as conn:
         rows = dict(conn.execute(text("SELECT rel_path, format FROM studies")).all())
@@ -101,3 +112,18 @@ def test_lay_format_id_downgrade_restores_previous_id(app_env):
     dbmod.migrate()
     with eng.connect() as conn:
         assert conn.execute(text("SELECT format FROM studies WHERE rel_path = 'a.lay'")).scalar() == "lay-dat"
+
+
+def test_review_state_migration_round_trip(app_env):
+    """Existing studies start unreviewed; downgrading removes the review columns."""
+    from alembic import command
+
+    eng = _engine(app_env)
+    command.upgrade(dbmod._alembic_config(), "0004")
+    _insert_old_studies(eng, [("x.lay", "lay-dat")])
+    dbmod.migrate()
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT review_state FROM studies")).scalar() == "new"
+    command.downgrade(dbmod._alembic_config(), "0004")
+    assert "review_state" not in {c["name"] for c in inspect(eng).get_columns("studies")}
+    dbmod.migrate()

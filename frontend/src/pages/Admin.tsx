@@ -1,12 +1,12 @@
-import { AlertTriangle, HardDrive, RefreshCw, ScrollText } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, type AdminStatus, type AuditEvent, type ProblemStudy } from "../api";
-import { useToast } from "../components/ui";
+import { categoryColor, useToast } from "../components/ui";
 import { relTime } from "../time";
 
 export default function Admin() {
   const isAdmin = true;
-  const [tab, setTab] = useState<"status" | "audit">("status");
+  const [tab, setTab] = useState<"status" | "categories" | "audit">("status");
   return (
     <div className="page">
       <div className="page-inner" style={{ maxWidth: 1200 }}>
@@ -16,12 +16,17 @@ export default function Admin() {
             Locations & scanner
           </button>
           {isAdmin && (
+            <button className={tab === "categories" ? "on" : ""} onClick={() => setTab("categories")}>
+              Comment categories
+            </button>
+          )}
+          {isAdmin && (
             <button className={tab === "audit" ? "on" : ""} onClick={() => setTab("audit")}>
               Audit log
             </button>
           )}
         </div>
-        {tab === "status" ? <Status isAdmin={isAdmin} /> : <Audit />}
+        {tab === "status" ? <Status isAdmin={isAdmin} /> : tab === "categories" ? <Categories /> : <Audit />}
       </div>
     </div>
   );
@@ -163,6 +168,81 @@ function Problems({ items, total }: { items: ProblemStudy[]; total: number }) {
   );
 }
 
+function Categories() {
+  const [saved, setSaved] = useState<string[] | null>(null);
+  const [items, setItems] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const toast = useToast();
+  useEffect(() => {
+    api.categories().then((r) => {
+      setSaved(r.items);
+      setItems(r.items);
+    }).catch((e) => setErr((e as Error).message));
+  }, []);
+  if (!saved) return err ? <div className="error-banner">{err}</div> : null;
+  const clean = items.map((c) => c.trim());
+  const lower = clean.map((c) => c.toLowerCase());
+  const problem = !clean.length
+    ? "Keep at least one category."
+    : clean.some((c) => !c)
+      ? "Categories cannot be empty."
+      : lower.some((c, i) => lower.indexOf(c) !== i)
+        ? "Each category may appear only once."
+        : "";
+  const dirty = JSON.stringify(clean) !== JSON.stringify(saved);
+  const move = (i: number, d: number) =>
+    setItems((xs) => {
+      const j = i + d;
+      if (j < 0 || j >= xs.length) return xs;
+      const next = [...xs];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+  const save = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api.saveCategories(clean);
+      setSaved(r.items);
+      setItems(r.items);
+      toast("Comment categories saved");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12, maxWidth: 560 }}>
+      <div>
+        <b>Standard comment categories</b>
+        <div className="faint" style={{ fontSize: 13 }}>
+          Offered to everyone when commenting, in this order. Removing or renaming one doesn't change existing comments.
+        </div>
+      </div>
+      {items.map((c, i) => (
+        <div key={i} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <span style={{ width: 10, height: 10, borderRadius: 3, background: categoryColor(c.trim()), flex: "none" }} />
+          <input className="input" aria-label={`Category ${i + 1}`} maxLength={40} value={c} onChange={(e) => setItems((xs) => xs.map((x, k) => (k === i ? e.target.value : x)))} />
+          <button className="btn ghost icon sm" aria-label={`Move ${c} up`} disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp size={14} /></button>
+          <button className="btn ghost icon sm" aria-label={`Move ${c} down`} disabled={i === items.length - 1} onClick={() => move(i, 1)}><ArrowDown size={14} /></button>
+          <button className="btn ghost icon sm" aria-label={`Remove ${c}`} onClick={() => setItems((xs) => xs.filter((_, k) => k !== i))}><Trash2 size={14} /></button>
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <button className="btn sm ghost" disabled={items.length >= 30} onClick={() => setItems((xs) => [...xs, ""])}>
+          <Plus size={14} /> Add category
+        </button>
+        <span style={{ flex: 1 }} />
+        {dirty && <button className="btn sm" disabled={busy} onClick={() => setItems(saved)}>Discard</button>}
+        <button className="btn sm primary" disabled={busy || !dirty || !!problem} onClick={save}>Save</button>
+      </div>
+      {(problem || err) && <div className="error-banner">{problem || err}</div>}
+    </div>
+  );
+}
+
 function Audit() {
   const [items, setItems] = useState<AuditEvent[]>([]);
   const [action, setAction] = useState("");
@@ -180,7 +260,7 @@ function Audit() {
       <div style={{ display: "flex", gap: 10 }}>
         <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label="Filter by action">
           <option value="">All actions</option>
-          {["auth.login", "auth.logout", "study.list", "study.open", "study.view_data", "study.view_trends", "study.access_denied", "annotation.create", "annotation.update", "annotation.delete", "admin.audit_view", "admin.problems_view", "admin.rescan"].map((a) => (
+          {["auth.login", "auth.logout", "study.list", "study.open", "study.view_data", "study.view_trends", "study.access_denied", "annotation.create", "annotation.update", "annotation.delete", "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "montage.create", "montage.update", "montage.delete"].map((a) => (
             <option key={a}>{a}</option>
           ))}
         </select>

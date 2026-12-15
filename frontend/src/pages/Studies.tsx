@@ -1,7 +1,7 @@
-import { ArrowRight, Brain, Clock, FolderOpen, MessageSquare, RefreshCw, Search } from "lucide-react";
+import { ArrowRight, Brain, CheckCircle2, Clock, FileText, FolderOpen, MessageSquare, RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type Annotation, type StudySummary } from "../api";
-import { commentColor, initials, maskName } from "../components/ui";
+import { api, type Annotation, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
+import { commentColor, initials, maskName, useToast } from "../components/ui";
 import { usePrefs } from "../prefs";
 import { navigate } from "../router";
 import { fmtDuration, fmtHMS, recordingStartClock, relTime } from "../time";
@@ -9,12 +9,37 @@ import { fmtDuration, fmtHMS, recordingStartClock, relTime } from "../time";
 // "Live" means the data file grew recently, i.e. the study is still recording.
 const isLive = (s: StudySummary) => !!s.last_growth_at && Date.now() - new Date(s.last_growth_at).getTime() < 120_000;
 
+const STAGE_LABEL = { in_progress: "In progress", complete: "Complete" } as const;
+const SORTS: [StudyFilters["sort"], string][] = [
+  ["recent", "Recently updated"],
+  ["recorded_desc", "Recorded, newest first"],
+  ["recorded_asc", "Recorded, oldest first"],
+  ["name", "Patient name"],
+  ["duration", "Longest first"],
+];
+
+export function ReviewBadge({ s }: { s: StudySummary }) {
+  if (s.review.state === "reviewed")
+    return (
+      <span className="badge ok" title={s.review.by ? `Reviewed by ${s.review.by}` : undefined}>
+        <CheckCircle2 size={11} /> Reviewed
+      </span>
+    );
+  if (s.review.state === "in_review") return <span className="badge warn" title={s.review.by ? `${s.review.by} is reviewing` : undefined}>In review</span>;
+  return null;
+}
+
 export default function Studies() {
-  const [prefs] = usePrefs();
+  const [prefs, setPrefs] = usePrefs();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   const [loc, setLoc] = useState("");
-  const [data, setData] = useState<{ items: StudySummary[]; locations: { id: string; name: string }[] } | null>(null);
+  const [stage, setStage] = useState<StudyFilters["stage"]>("");
+  const [review, setReview] = useState<StudyFilters["review"]>("");
+  const sort = prefs.studySort;
+  const [canReview, setCanReview] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [data, setData] = useState<{ items: StudySummary[]; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> } | null>(null);
   const [err, setErr] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -25,11 +50,15 @@ export default function Studies() {
   }, [q]);
 
   useEffect(() => {
+    api.me().then((m) => setCanReview(m.roles.includes("user") || m.roles.includes("admin"))).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     let alive = true;
     const load = (background: boolean) => {
       setRefreshing(true);
       api
-        .studies(debounced, loc, background)
+        .studies({ q: debounced, location: loc, stage, review, sort }, background)
         .then((d) => {
           if (!alive) return;
           setData(d);
@@ -45,9 +74,16 @@ export default function Studies() {
       alive = false;
       clearInterval(iv);
     };
-  }, [debounced, loc]);
+  }, [debounced, loc, stage, review, sort, reloadKey]);
 
   const selected = data?.items.find((i) => i.id === sel) ?? null;
+  const counts = data?.counts ?? {};
+  const filtered = !!(debounced || stage || review);
+  // Show the change at once, then reload so counts and the review filter catch up.
+  const replace = (s: StudySummary) => {
+    setData((d) => d && { ...d, items: d.items.map((x) => (x.id === s.id ? s : x)) });
+    setReloadKey((k) => k + 1);
+  };
 
   return (
     <div className="studies">
@@ -81,6 +117,30 @@ export default function Studies() {
               ))}
             </div>
           )}
+          <div className="chips">
+            {([["", "All"], ["needs_review", "Needs review"], ["in_review", "In review"], ["reviewed", "Reviewed"]] as const).map(([v, label]) => (
+              <button key={v} className={`chip ${review === v ? "on" : ""}`} onClick={() => setReview(v)}>
+                {label}
+                {v && counts[v] !== undefined ? <span className="chip-n">{counts[v]}</span> : null}
+              </button>
+            ))}
+          </div>
+          <div className="chips" style={{ alignItems: "center" }}>
+            {(counts.in_progress || counts.complete || stage) ? (
+              ([["", "Any stage"], ["in_progress", "In progress"], ["complete", "Complete"]] as const).map(([v, label]) => (
+                <button key={v} className={`chip ${stage === v ? "on" : ""}`} onClick={() => setStage(v)}>
+                  {label}
+                  {v && counts[v] !== undefined ? <span className="chip-n">{counts[v]}</span> : null}
+                </button>
+              ))
+            ) : null}
+            <span style={{ flex: 1 }} />
+            <select className="select sm" aria-label="Sort studies" value={sort} onChange={(e) => setPrefs({ studySort: e.target.value as StudyFilters["sort"] })}>
+              {SORTS.map(([v, label]) => (
+                <option key={v} value={v}>{label}</option>
+              ))}
+            </select>
+          </div>
         </div>
         <div className="list">
           {err && <div className="error-banner">{err}</div>}
@@ -90,8 +150,8 @@ export default function Studies() {
               <div>
                 {data.locations.length === 0
                   ? "You don't have access to any study locations yet."
-                  : debounced
-                    ? "No studies match your search."
+                  : filtered
+                    ? "No studies match your search and filters."
                     : "No studies have arrived yet."}
               </div>
             </div>
@@ -121,18 +181,56 @@ export default function Studies() {
                 ) : (
                   <span className="tnum">{fmtDuration(s.duration_seconds)}</span>
                 )}
-                <span>{s.location.name}</span>
+                <ReviewBadge s={s} />
+                <span>
+                  {s.stage ? `${STAGE_LABEL[s.stage]} · ` : ""}
+                  {s.location.name}
+                </span>
               </div>
             </div>
           ))}
         </div>
       </section>
-      <section className="detail-pane">{selected ? <StudyDetailPane study={selected} /> : <div className="empty">Select a study</div>}</section>
+      <section className="detail-pane">
+        {selected ? <StudyDetailPane study={selected} canReview={canReview} onChange={replace} /> : <div className="empty">Select a study</div>}
+      </section>
     </div>
   );
 }
 
-function StudyDetailPane({ study }: { study: StudySummary }) {
+/** Shared review state with the actions that move it on. */
+export function ReviewControl({ study, canReview, onChange }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const set = async (state: ReviewState) => {
+    setBusy(true);
+    try {
+      onChange(await api.setReview(study.id, state));
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const r = study.review;
+  const who = r.by ? ` by ${r.by}${r.at ? `, ${relTime(r.at)}` : ""}` : "";
+  return (
+    <div className="review-control">
+      <span>
+        {r.state === "reviewed" ? <><CheckCircle2 size={14} className="ok-text" /> Reviewed{who}</> : r.state === "in_review" ? `In review${who}` : "Not reviewed yet"}
+      </span>
+      {canReview && (
+        <span style={{ display: "flex", gap: 6 }}>
+          {r.state === "new" && <button className="btn sm" disabled={busy} onClick={() => set("in_review")}>Start review</button>}
+          {r.state !== "reviewed" && <button className="btn sm primary" disabled={busy} onClick={() => set("reviewed")}>Mark reviewed</button>}
+          {r.state !== "new" && <button className="btn sm ghost" disabled={busy} onClick={() => set("new")}>Reopen</button>}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function StudyDetailPane({ study, canReview, onChange }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void }) {
   const [prefs] = usePrefs();
   const [anns, setAnns] = useState<Annotation[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -158,6 +256,7 @@ function StudyDetailPane({ study }: { study: StudySummary }) {
           <h2>{maskName(study.patient_name, prefs.showPatientNames)}</h2>
           <div className="muted" style={{ marginTop: 4 }}>
             MRN <span className="mono">{study.patient_id || "—"}</span> · {study.location.name}
+            {study.stage && ` · ${STAGE_LABEL[study.stage]}`}
             {isLive(study) && (
               <span className="badge live" style={{ marginLeft: 10 }}>
                 Recording
@@ -165,10 +264,15 @@ function StudyDetailPane({ study }: { study: StudySummary }) {
             )}
           </div>
         </div>
+        <button className="btn" disabled={study.status !== "ok"} title="Printable study report" onClick={() => navigate(`/report/${study.id}`)}>
+          <FileText size={16} /> Report
+        </button>
         <button className="btn primary" disabled={study.status !== "ok"} onClick={() => navigate(`/review/${study.id}`)}>
           Open review <ArrowRight size={16} />
         </button>
       </div>
+
+      {study.status === "ok" && <ReviewControl study={study} canReview={canReview} onChange={onChange} />}
 
       {study.status === "error" && (
         <div className="error-banner">This study's files could not be read. An administrator can see the reason on the Admin page.</div>

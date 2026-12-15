@@ -103,6 +103,14 @@ export const CATEGORY_COLORS: Record<string, string> = {
   "": "#5b8cff",
 };
 export const fileCommentColor = "#3ccf91";
+// Categories added by an admin get a stable colour from their name.
+const EXTRA_COLORS = ["#f472b6", "#fb923c", "#facc15", "#2dd4bf", "#60a5fa", "#e879f9", "#94a3b8"];
+export function categoryColor(category: string): string {
+  if (category in CATEGORY_COLORS) return CATEGORY_COLORS[category];
+  let h = 0;
+  for (const ch of category) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return EXTRA_COLORS[h % EXTRA_COLORS.length];
+}
 export function commentColor(a: { origin: string; category: string }) {
-  return a.origin === "file" ? fileCommentColor : CATEGORY_COLORS[a.category] ?? CATEGORY_COLORS[""];
+  return a.origin === "file" ? fileCommentColor : categoryColor(a.category);
 }

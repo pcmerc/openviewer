@@ -1,17 +1,21 @@
 import {
-  ArrowLeft, BarChart3, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Eye, EyeOff, Keyboard, MessageSquare, Pause, Play, Users,
+  ArrowLeft, BarChart3, Blocks, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, EyeOff, FileText, Keyboard, MessageSquare,
+  Pause, Play, Rows3, StepBack, StepForward, Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type StudyDetail, type Trends } from "../api";
+import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
+import ChannelsPanel from "../components/ChannelsPanel";
+import ExportDialog from "../components/ExportDialog";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView } from "../components/EegCanvas";
+import MontageEditor from "../components/MontageEditor";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
-import { Ctl, initials, maskName } from "../components/ui";
+import { Ctl, initials, maskName, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
 import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs } from "../prefs";
 import { navigate } from "../router";
-import { fmtTime } from "../time";
+import { fmtTime, parseTimeInput } from "../time";
 
 export default function Review({ id, initialTime }: { id: string; initialTime?: number }) {
   const [prefs, setPrefs] = usePrefs();
@@ -26,6 +30,21 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [plotWidth, setPlotWidth] = useState(1200);
   const [drawTick, setDrawTick] = useState(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [labels, setLabels] = useState<string[]>([]);
+  const [showChannels, setShowChannels] = useState(false);
+  const [goto, setGoto] = useState<string | null>(null);
+  const [editMontage, setEditMontage] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [montageRev, setMontageRev] = useState(0);
+  const toast = useToast();
+  const setReview = (state: ReviewState) =>
+    api
+      .setReview(id, state)
+      .then((r) => {
+        setStudy((cur) => (cur ? { ...cur, review: r.review } : cur));
+        if (state === "reviewed") toast("Study marked as reviewed");
+      })
+      .catch((e) => toast((e as Error).message, "warn"));
 
   const duration = study ? study.duration_seconds : 0;
   const tb = prefs.timebase;
@@ -82,7 +101,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const montage = study?.montages.some((m) => m.id === prefs.montage) ? prefs.montage : study?.montages[0]?.id ?? "referential";
 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
-  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints });
+  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
+
+  // After saving or deleting a montage: refresh the study's montage list and redraw.
+  const montagesChanged = (selectId?: string) => {
+    api.study(id).then((s) => setStudy((cur) => (cur ? { ...cur, montages: s.montages } : s))).catch(() => {});
+    if (selectId) setPrefs({ montage: selectId });
+    setMontageRev((r) => r + 1);
+    setEditMontage(false);
+  };
 
   // Prefetch neighbours.
   useEffect(() => {
@@ -135,14 +162,26 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     [clampT],
   );
 
+  // Centre the next (dir 1) or previous (dir -1) comment in the window.
+  const gotoComment = useCallback(
+    (dir: 1 | -1) => {
+      const cur = viewRef.current.t;
+      const sorted = [...annotations].sort((a, b) => a.onset - b.onset);
+      const next = dir === 1 ? sorted.find((a) => a.onset > cur + tb / 2 + 0.01) : [...sorted].reverse().find((a) => a.onset < cur + tb / 2 - 0.5);
+      if (next) seek(next.onset - tb / 2);
+      return !!next;
+    },
+    [annotations, seek, tb],
+  );
+
   // ----- keyboard
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement).tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const cur = viewRef.current.t;
-      if (e.key === "ArrowRight") seek(cur + (e.shiftKey ? 1 : tb));
-      else if (e.key === "ArrowLeft") seek(cur - (e.shiftKey ? 1 : tb));
+      if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
+      else if (e.key === "ArrowLeft" || e.key === "PageUp") seek(cur - (e.shiftKey ? 1 : tb));
       else if (e.key === "Home") seek(0);
       else if (e.key === "End") seek(duration);
       else if (e.key === " ") setPlaying((p) => !p);
@@ -152,15 +191,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         setShowSide(true);
         setTimeout(() => composerRef.current?.focus(), 0);
       } else if (e.key.toLowerCase() === "n" || e.key.toLowerCase() === "p") {
-        const sorted = [...annotations].sort((a, b) => a.onset - b.onset);
-        const next = e.key.toLowerCase() === "n" ? sorted.find((a) => a.onset > cur + tb / 2 + 0.01) : [...sorted].reverse().find((a) => a.onset < cur + tb / 2 - 0.5);
-        if (next) seek(next.onset - tb / 2);
+        gotoComment(e.key.toLowerCase() === "n" ? 1 : -1);
+      } else if (e.key.toLowerCase() === "g") {
+        setGoto("");
       } else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, setPrefs, annotations]);
+  }, [seek, tb, duration, prefs.sensitivity, setPrefs, gotoComment]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -202,6 +241,18 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           {prefs.showPatientNames ? <Eye size={15} /> : <EyeOff size={15} />}
         </button>
         <div className="spacer" />
+        <select
+          className={`select sm review-select ${study.review.state}`}
+          aria-label="Review state"
+          title={study.review.by ? `${study.review.state === "reviewed" ? "Reviewed" : "In review"} by ${study.review.by}` : "Shared review state"}
+          value={study.review.state}
+          disabled={!study.can_annotate}
+          onChange={(e) => setReview(e.target.value as ReviewState)}
+        >
+          <option value="new">Not reviewed</option>
+          <option value="in_review">In review</option>
+          <option value="reviewed">Reviewed ✓</option>
+        </select>
         {viewers.length > 0 && (
           <div className="viewers" title={`Also viewing: ${viewers.join(", ")}`}>
             <Users size={14} />
@@ -213,11 +264,45 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             <span>{viewers.length === 1 ? `${viewers[0]} is also viewing` : `${viewers.length} others viewing`}</span>
           </div>
         )}
-        <div className="clock" title="Current window">
-          {fmtTime(study, t, prefs.timeFormat)}
-          <span className="faint">/</span>
-          <span className="faint">{fmtTime(study, duration, prefs.timeFormat)}</span>
-        </div>
+        {goto === null ? (
+          <button className="clock clock-btn" title="Go to time (G)" onClick={() => setGoto("")}>
+            {fmtTime(study, t, prefs.timeFormat)}
+            <span className="faint">/</span>
+            <span className="faint">{fmtTime(study, duration, prefs.timeFormat)}</span>
+            <span className="page">
+              page {Math.floor(t / tb + 1e-6) + 1} of {Math.max(1, Math.ceil(duration / tb - 1e-6))}
+            </span>
+          </button>
+        ) : (
+          <form
+            className="clock"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const x = parseTimeInput(study, goto, prefs.timeFormat);
+              if (x === null) return;
+              seek(x);
+              setGoto(null);
+            }}
+          >
+            <input
+              autoFocus
+              aria-label="Go to time"
+              placeholder={prefs.timeFormat === "clock" ? "hh:mm:ss" : "hh:mm:ss or s"}
+              value={goto}
+              onChange={(e) => setGoto(e.target.value)}
+              onBlur={() => setGoto(null)}
+              onKeyDown={(e) => e.key === "Escape" && setGoto(null)}
+              className={goto && parseTimeInput(study, goto, prefs.timeFormat) === null ? "bad" : ""}
+            />
+            <span className="faint">{prefs.timeFormat === "clock" ? "clock time" : "elapsed"}</span>
+          </form>
+        )}
+        <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
+          <FileText size={17} />
+        </button>
+        <button className="btn icon" title="Export EDF+" aria-label="Export EDF+" disabled={!study.can_annotate} onClick={() => setExporting(true)}>
+          <Download size={17} />
+        </button>
         <button className={`btn icon ${prefs.showTrends ? "active" : ""}`} title="Trends" aria-label="Toggle trends" onClick={() => setPrefs({ showTrends: !prefs.showTrends })}>
           <BarChart3 size={17} />
         </button>
@@ -236,9 +321,50 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           <button title="Next page (→)" onClick={() => seek(t + tb)}><ChevronRight size={15} /></button>
           <button title="End (End)" onClick={() => seek(duration)}><ChevronsRight size={15} /></button>
         </div>
+        <div className="seg" role="group" aria-label="Comments">
+          <button title="Previous comment (P)" aria-label="Previous comment" disabled={!annotations.length} onClick={() => gotoComment(-1)}><StepBack size={15} /></button>
+          <button title="Next comment (N)" aria-label="Next comment" disabled={!annotations.length} onClick={() => gotoComment(1)}><StepForward size={15} /></button>
+        </div>
         <Ctl label="Speed" value={prefs.playbackSpeed} options={SPEEDS} onChange={(v) => setPrefs({ playbackSpeed: v })} format={(v) => `${v}×`} />
         <div className="sep" />
-        <Ctl label="Montage" value={montage} options={montages.map((m) => m.id)} onChange={(v) => setPrefs({ montage: v })} format={(v) => montages.find((m) => m.id === v)?.name ?? v} />
+        <Ctl
+          label="Montage"
+          value={montage}
+          options={montages.map((m) => m.id)}
+          onChange={(v) => setPrefs({ montage: v })}
+          format={(v) => {
+            const m = montages.find((x) => x.id === v);
+            return m ? (m.custom ? `${m.name} · ${m.shared ? "shared" : "mine"}` : m.name) : v;
+          }}
+        />
+        <button className="btn icon sm" title="Montage editor: build or change a montage" aria-label="Montage editor" disabled={!study.can_annotate} onClick={() => setEditMontage(true)}>
+          <Blocks size={15} />
+        </button>
+        <div className="anchor">
+          <button
+            className={`btn sm ${showChannels ? "active" : ""}`}
+            title="Show, hide, reorder and scale channels"
+            disabled={!labels.length}
+            onClick={() => setShowChannels((x) => !x)}
+          >
+            <Rows3 size={14} /> Channels
+            {prefs.channelLayouts[montage]?.hidden.length ? <span className="badge">{prefs.channelLayouts[montage].hidden.length} hidden</span> : null}
+          </button>
+          {showChannels && (
+            <ChannelsPanel
+              labels={labels}
+              layout={prefs.channelLayouts[montage]}
+              montageName={montages.find((m) => m.id === montage)?.name ?? montage}
+              onChange={(l) => {
+                const next = { ...prefs.channelLayouts };
+                if (l) next[montage] = l;
+                else delete next[montage];
+                setPrefs({ channelLayouts: next });
+              }}
+              onClose={() => setShowChannels(false)}
+            />
+          )}
+        </div>
         <Ctl label="Time" value={tb} options={TIMEBASES} onChange={(v) => { setPrefs({ timebase: v }); seek(t); }} format={(v) => `${v} s`} title="Seconds per page" />
         <Ctl label="Sens" value={prefs.sensitivity} options={SENSITIVITIES} onChange={(v) => setPrefs({ sensitivity: v })} format={(v) => `${v} µV/mm`} title="Sensitivity (↑/↓)" />
         <div className="sep" />
@@ -250,11 +376,25 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           className="btn ghost icon"
           tabIndex={0}
           aria-label="Keyboard shortcuts"
-          title={"Keyboard shortcuts\n← / →  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment"}
+          title={"Keyboard shortcuts\n← / →  or  PgUp / PgDn  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment\nG  go to time\nDrag on a channel  measure time, frequency and amplitude\nEsc  clear measurement"}
         >
           <Keyboard size={16} />
         </span>
       </div>
+
+      {exporting && (
+        <ExportDialog study={study} t={t} tb={tb} duration={duration} timeFormat={prefs.timeFormat} onClose={() => setExporting(false)} />
+      )}
+
+      {editMontage && (
+        <MontageEditor
+          study={study}
+          montageId={montage}
+          onSaved={(mid) => montagesChanged(mid)}
+          onDeleted={() => montagesChanged(study.montages.find((m) => !m.custom)?.id)}
+          onClose={() => setEditMontage(false)}
+        />
+      )}
 
       <div className="review-body">
         <div className="review-center">
@@ -272,6 +412,8 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             onPick={setCursor}
             onSize={setPlotWidth}
             drawTick={drawTick}
+            layout={prefs.channelLayouts[montage]}
+            onLabels={setLabels}
           />
           <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} />
         </div>

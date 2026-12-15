@@ -10,25 +10,28 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles
 from ..config import get_settings
 from ..db import get_db
-from ..eeg import MONTAGES, available_montages, compute_trends, render_window
+from ..eeg import (
+    MONTAGES, available_montages, build_custom_montage, build_montage, compute_trends, display_label, is_eeg,
+    montage_as_names, normalize_label, render_window,
+)
+from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, Study, StudyPresence
-from ..writeback import WritebackError, write_annotations
+from ..writeback import WritebackError, display_text, write_annotations
+from .montages import current_categories, find_montage, montage_out, visible_montages
 
 router = APIRouter(prefix="/api")
-
-CATEGORIES = ["Possible seizure", "Seizure", "Spike", "Sharp wave", "Artifact", "Event", "Note"]
-
 
 def _locations(request: Request) -> dict[str, Location]:
     return request.app.state.locations
@@ -59,6 +62,41 @@ def writeback_enabled(loc: Location, study: Study) -> bool:
     return loc.allow_comment_writeback and study.format == "lay-dat"
 
 
+# Folder names that mark a recording's stage, e.g. client1/inprogress/... and client1/complete/...
+_STAGE_DIRS = {
+    "inprogress": "in_progress", "in-progress": "in_progress", "in_progress": "in_progress", "active": "in_progress",
+    "complete": "complete", "completed": "complete", "done": "complete", "finished": "complete",
+}
+REVIEW_STATES = ("new", "in_review", "reviewed")
+
+
+def study_stage(rel_path: str) -> str | None:
+    """"in_progress" or "complete" from the study's folders (nearest folder wins), else None."""
+    for part in reversed(rel_path.replace("\\", "/").split("/")[:-1]):
+        if (stage := _STAGE_DIRS.get(part.lower())) is not None:
+            return stage
+    return None
+
+
+_DATE_FORMATS = ("%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y", "%m/%d/%y", "%Y%m%d")
+
+
+def _recorded_key(s: Study) -> datetime:
+    """Recording date and time for sorting; header formats vary, so fall back to when it was found."""
+    for fmt in _DATE_FORMATS:
+        try:
+            d = datetime.strptime(s.test_date.strip(), fmt)
+        except ValueError:
+            continue
+        try:
+            h, m, *rest = (int(float(x)) for x in s.test_time.replace(".", ":").split(":")[:3])
+            d = d.replace(hour=h % 24, minute=m % 60, second=(rest[0] % 60) if rest else 0)
+        except (ValueError, TypeError):
+            pass
+        return d.replace(tzinfo=timezone.utc)
+    return aware(s.first_seen) if s.first_seen else datetime.min.replace(tzinfo=timezone.utc)
+
+
 def study_summary(s: Study, loc: Location) -> dict:
     return {
         "id": s.id,
@@ -73,6 +111,12 @@ def study_summary(s: Study, loc: Location) -> dict:
         "channel_count": s.channel_count,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         "last_growth_at": s.last_growth_at.isoformat() if s.last_growth_at else None,
+        "stage": study_stage(s.rel_path),
+        "review": {
+            "state": s.review_state or "new",
+            "by": s.review_by_name or None,
+            "at": s.review_at.isoformat() if s.review_at else None,
+        },
     }
 
 
@@ -81,31 +125,82 @@ def list_studies(
     request: Request,
     q: str = Query("", max_length=100),
     location: str = Query("", max_length=64),
+    stage: Literal["", "in_progress", "complete"] = "",
+    review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
+    sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     p: Principal = Depends(current_principal),
     db: Session = Depends(get_db),
 ):
-    locs = {k: v for k, v in _locations(request).items() if p.can_access(v)}
-    if location:
-        locs = {k: v for k, v in locs.items() if k == location}
+    allowed = {k: v for k, v in _locations(request).items() if p.can_access(v)}
+    locs = {k: v for k, v in allowed.items() if k == location} if location else allowed
+    all_locations = [{"id": l.id, "name": l.name} for l in allowed.values()]
     if not locs:
-        return {"items": [], "total": 0, "locations": []}
+        return {"items": [], "total": 0, "locations": all_locations, "counts": {}}
     stmt = select(Study).where(Study.location_id.in_(list(locs)))
     if not include_missing:
         stmt = stmt.where(Study.status != "missing")
     if q:
         like = f"%{q.replace('%', '').replace('_', '')}%"
         stmt = stmt.where(or_(Study.patient_name.ilike(like), Study.patient_id.ilike(like), Study.test_date.ilike(like)))
-    rows = db.scalars(stmt.order_by(Study.updated_at.desc())).all()
+    rows = list(db.scalars(stmt.order_by(Study.updated_at.desc())).all())
+    stages = {s.id: study_stage(s.rel_path) for s in rows}
+    needs = lambda s: s.status == "ok" and s.review_state != "reviewed"  # noqa: E731
+    # Counts for the filter chips, before the stage and review filters.
+    counts = {
+        "in_progress": sum(1 for s in rows if stages[s.id] == "in_progress"),
+        "complete": sum(1 for s in rows if stages[s.id] == "complete"),
+        "needs_review": sum(1 for s in rows if needs(s)),
+        "in_review": sum(1 for s in rows if s.review_state == "in_review"),
+        "reviewed": sum(1 for s in rows if s.review_state == "reviewed"),
+    }
+    if stage:
+        rows = [s for s in rows if stages[s.id] == stage]
+    if review == "needs_review":
+        rows = [s for s in rows if needs(s)]
+    elif review:
+        rows = [s for s in rows if (s.review_state or "new") == review]
+    if sort == "recorded_desc":
+        rows.sort(key=_recorded_key, reverse=True)
+    elif sort == "recorded_asc":
+        rows.sort(key=_recorded_key)
+    elif sort == "name":
+        rows.sort(key=lambda s: (s.patient_name or "\uffff").lower())
+    elif sort == "duration":
+        rows.sort(key=lambda s: s.duration_seconds, reverse=True)
     audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
     page = rows[offset: offset + limit]
     return {
         "items": [study_summary(s, locs[s.location_id]) for s in page],
         "total": len(rows),
-        "locations": [{"id": l.id, "name": l.name} for l in locs.values()],
+        "locations": all_locations,
+        "counts": counts,
     }
+
+
+class ReviewIn(BaseModel):
+    state: Literal["new", "in_review", "reviewed"]
+
+
+@router.put("/studies/{study_id}/review")
+def set_review(
+    study_id: str, body: ReviewIn, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    """Set the shared review state (start review, mark reviewed, reopen)."""
+    study, loc = load_study(db, request, p, study_id)
+    before = study.review_state
+    study.review_state = body.state
+    if body.state == "new":
+        study.review_by_sub, study.review_by_name, study.review_at = "", "", None
+    else:
+        study.review_by_sub, study.review_by_name, study.review_at = p.sub, p.display, datetime.now(timezone.utc)
+    db.commit()
+    audit.record(p.sub, "study.review", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"before": before, "after": body.state})
+    return study_summary(study, loc)
 
 
 @router.get("/studies/{study_id}")
@@ -122,11 +217,19 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
         "format": rec.format_id,
         "patient": {"name": study.patient_name, "id": pt.id, "sex": pt.sex, "birth_date": pt.birth_date},
         "channels": [lbl for lbl, _ in rec.channels],
-        "montages": [{"id": k, "name": MONTAGES[k]} for k in available_montages(rec)],
+        "montages": [{"id": k, "name": MONTAGES[k], "custom": False} for k in available_montages(rec)] + [
+            {"id": m["id"], "name": m["name"], "custom": True, "shared": m["shared"], "editable": m["editable"]}
+            for m in (montage_out(cm, p) for cm in visible_montages(db, p))
+            # Offer a saved montage only if some of its EEG derivations exist in this recording.
+            if build_custom_montage(rec, m["derivations"], include_other=False)
+        ],
+        # Channels by the names the montage editor uses (e.g. "FP1", "T3", "ECG").
+        "electrodes": [{"name": normalize_label(lbl), "label": display_label(lbl), "eeg": is_eeg(lbl)} for lbl, _ in rec.channels],
         "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
         "writeback_enabled": writeback_enabled(loc, study),
-        "categories": CATEGORIES,
+        "categories": current_categories(db),
         "can_annotate": bool(p.roles & {ROLE_USER, ROLE_ADMIN}),
+        "export_max_seconds": get_settings().max_export_seconds,
     }
 
 
@@ -136,7 +239,7 @@ def get_data(
     request: Request,
     start: float = Query(0.0, ge=0),
     duration: float = Query(10.0, gt=0),
-    montage: Literal["referential", "average", "double_banana", "transverse", "reduced"] = "referential",
+    montage: str = Query("referential", max_length=48),
     lff: float | None = Query(None, gt=0, le=100),
     hff: float | None = Query(None, gt=0, le=1000),
     notch: int | None = Query(None),
@@ -155,7 +258,10 @@ def get_data(
     # Bound work per request regardless of what the file header claims.
     if duration * rec.sampling_rate * max(1, rec.waveform_count) > 50_000_000:
         raise HTTPException(422, "requested window too large for this recording; use a shorter timebase")
-    w = render_window(rec, start, duration, montage, lff, hff, notch, max_points)
+    try:
+        w = render_window(rec, start, duration, _resolve_montage(db, p, rec, montage), lff, hff, notch, max_points)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
     return {
         "labels": w.labels,
@@ -167,6 +273,95 @@ def get_data(
         "points": int(w.data.shape[1]),
         "encoding": "float32-le-base64",
         "data": base64.b64encode(w.data.astype("<f4").tobytes()).decode(),
+    }
+
+
+def _resolve_montage(db: Session, p: Principal, rec: Recording, montage: str):
+    if montage in MONTAGES:
+        return montage
+    m = find_montage(db, p, montage)
+    if m is None:
+        raise HTTPException(422, "unknown montage")
+    return build_custom_montage(rec, m.derivations, m.include_other)
+
+
+@router.get("/studies/{study_id}/montages/{montage_id}")
+def montage_derivations(study_id: str, montage_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """A montage's derivations by channel name, as a starting point in the montage editor."""
+    study, loc = load_study(db, request, p, study_id)
+    if montage_id in MONTAGES:
+        rec = _open_files(study, loc)
+        try:
+            derivs = build_montage(rec, montage_id)
+        except ValueError:
+            raise HTTPException(422, "unknown montage") from None
+        # Non-EEG channels are added by "include other channels", not listed.
+        return {"derivations": [d for d in montage_as_names(rec, derivs) if is_eeg(d["plus"])], "include_other": True}
+    m = find_montage(db, p, montage_id)
+    if m is None:
+        raise HTTPException(404, "montage not found")
+    return {"derivations": m.derivations, "include_other": m.include_other}
+
+
+def _live_annotations(db: Session, study_id: str) -> list[Annotation]:
+    return list(db.scalars(
+        select(Annotation).where(Annotation.study_id == study_id, Annotation.deleted.is_(False)).order_by(Annotation.onset)
+    ))
+
+
+@router.get("/studies/{study_id}/export.edf")
+def export_segment(
+    study_id: str,
+    request: Request,
+    start: float = Query(0.0, ge=0),
+    duration: float = Query(..., gt=0),
+    anonymize: bool = True,
+    comments: bool = True,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    """A segment as EDF+, as recorded (no montage or filters), for teaching or sharing.
+
+    Anonymized by default. Comment text is exported as written, so it is
+    optional: free text can identify a patient.
+    """
+    if duration > get_settings().max_export_seconds:
+        raise HTTPException(422, f"export at most {get_settings().max_export_seconds:g} seconds at a time")
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    notes = [ExportComment(a.onset, a.duration, display_text(a)) for a in _live_annotations(db, study.id)] if comments else []
+    try:
+        chunks, size = export_edf(rec, start, duration, notes, anonymize)
+    except ExportError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit.record(p.sub, "study.export", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"format": "edf", "start": start, "duration": duration, "anonymized": anonymize, "comments": comments})
+    # The file name never contains the patient's name.
+    name = f"openviewer-{study.id[:8]}-{int(start)}s.edf"
+    return StreamingResponse(chunks, media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{name}"',
+        "Content-Length": str(size),
+        "Cache-Control": "no-store",
+    })
+
+
+@router.get("/studies/{study_id}/report")
+def study_report(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Everything the printable study report shows, in one audited request."""
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    pt = rec.patient
+    audit.record(p.sub, "study.report", actor_name=p.display, study_id=study.id, ip=p.ip)
+    return {
+        **study_summary(study, loc),
+        "duration_seconds": rec.sample_count() / rec.sampling_rate,
+        "format": rec.format_id,
+        "patient": {"name": study.patient_name, "id": pt.id, "sex": pt.sex, "birth_date": pt.birth_date},
+        "channels": [display_label(lbl) for lbl, _ in rec.channels],
+        "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
+        "annotations": [annotation_out(a, p) for a in _live_annotations(db, study.id)],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_by": p.display,
     }
 
 
@@ -217,13 +412,6 @@ class AnnotationIn(BaseModel):
     category: str = Field("", max_length=40)
     text: str = Field("", max_length=2000)
 
-    @field_validator("category")
-    @classmethod
-    def _cat(cls, v: str) -> str:
-        if v and v not in CATEGORIES:
-            raise ValueError("unknown category")
-        return v
-
 
 class AnnotationPatch(BaseModel):
     expected_updated_at: str | None = Field(None, max_length=64)
@@ -232,12 +420,11 @@ class AnnotationPatch(BaseModel):
     category: str | None = Field(None, max_length=40)
     text: str | None = Field(None, max_length=2000)
 
-    @field_validator("category")
-    @classmethod
-    def _cat(cls, v: str | None) -> str | None:
-        if v and v not in CATEGORIES:
-            raise ValueError("unknown category")
-        return v
+
+def _check_category(db: Session, category: str | None, current: str = "") -> None:
+    # A comment may keep a category that has since been removed from the list.
+    if category and category != current and category not in current_categories(db):
+        raise HTTPException(422, "unknown category")
 
 
 def _bump_rev(db: Session, study_id: str) -> None:
@@ -325,6 +512,7 @@ def create_annotation(
     p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
 ):
     study, loc = load_study(db, request, p, study_id)
+    _check_category(db, body.category)
     s = get_settings()
     text = sanitize_comment_text(body.text, s.annotation_text_max)
     if not text and not body.category:
@@ -361,6 +549,7 @@ def update_annotation(
 ):
     a, study, loc = _load_annotation(db, request, p, annotation_id)
     _check_version(a, body.expected_updated_at)
+    _check_category(db, body.category, a.category)
     before = {"onset": a.onset, "duration": a.duration, "category": a.category}
     if body.onset is not None:
         a.onset = round(body.onset, 3)

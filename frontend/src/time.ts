@@ -1,5 +1,8 @@
 import type { StudyDetail, StudySummary } from "./api";
 
+/** What clock-time conversion needs from a study. */
+type Timed = Pick<StudyDetail, "sample_times" | "test_time" | "sampling_rate">;
+
 /** Seconds since midnight at the start of recording (from [SampleTimes] or TestTime). */
 export function recordingStartClock(study: Pick<StudyDetail, "sample_times" | "test_time" | "sampling_rate"> | StudySummary): number | null {
   const st = "sample_times" in study ? study.sample_times : [];
@@ -13,7 +16,7 @@ export function recordingStartClock(study: Pick<StudyDetail, "sample_times" | "t
 }
 
 /** Map a recording offset (s) to clock seconds since midnight, using [SampleTimes] sync points if present. */
-export function clockAt(study: StudyDetail, t: number): number | null {
+export function clockAt(study: Timed, t: number): number | null {
   const st = study.sample_times;
   if (st && st.length) {
     const s = t * study.sampling_rate;
@@ -40,12 +43,35 @@ export function fmtHMS(secs: number, decimals = 0): string {
   return `${neg ? "-" : ""}${pad(h)}:${pad(m)}:${sec}`;
 }
 
-export function fmtTime(study: StudyDetail, t: number, format: "clock" | "elapsed", decimals = 0): string {
+export function fmtTime(study: Timed, t: number, format: "clock" | "elapsed", decimals = 0): string {
   if (format === "clock") {
     const c = clockAt(study, t);
     if (c !== null) return fmtHMS(((c % 86400) + 86400) % 86400, decimals);
   }
   return fmtHMS(t, decimals);
+}
+
+/**
+ * Parse a time typed by the user into a recording offset in seconds.
+ * Accepts plain seconds, "hh:mm:ss", and "hh:mm" (clock) or "mm:ss" (elapsed).
+ * Clock times map to their first occurrence after the recording start.
+ */
+export function parseTimeInput(study: Timed, text: string, format: "clock" | "elapsed"): number | null {
+  const s = text.trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  const m = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/.exec(s);
+  if (!m) return null;
+  const [a, b, c] = [Number(m[1]), Number(m[2]), m[3] === undefined ? null : Number(m[3])];
+  if (b >= 60 || (c !== null && c >= 60)) return null;
+  if (format === "clock") {
+    const start = clockAt(study, 0);
+    if (start !== null) {
+      if (a >= 24) return null;
+      const target = a * 3600 + b * 60 + (c ?? 0);
+      return (((target - start) % 86400) + 86400) % 86400;
+    }
+  }
+  return c === null ? a * 60 + b : a * 3600 + b * 60 + c;
 }
 
 export function fmtDuration(secs: number): string {
