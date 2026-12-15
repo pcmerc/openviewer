@@ -78,8 +78,11 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     };
   }, [id, loadAnnotations]);
 
+  // Use the preferred montage if it applies to this recording, else the study's best one.
+  const montage = study?.montages.some((m) => m.id === prefs.montage) ? prefs.montage : study?.montages[0]?.id ?? "referential";
+
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
-  const { get, version } = useChunks(id, { montage: prefs.montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints });
+  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints });
 
   // Prefetch neighbours.
   useEffect(() => {
@@ -235,7 +238,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         </div>
         <Ctl label="Speed" value={prefs.playbackSpeed} options={SPEEDS} onChange={(v) => setPrefs({ playbackSpeed: v })} format={(v) => `${v}×`} />
         <div className="sep" />
-        <Ctl label="Montage" value={prefs.montage} options={montages.map((m) => m.id)} onChange={(v) => setPrefs({ montage: v })} format={(v) => montages.find((m) => m.id === v)?.name ?? v} />
+        <Ctl label="Montage" value={montage} options={montages.map((m) => m.id)} onChange={(v) => setPrefs({ montage: v })} format={(v) => montages.find((m) => m.id === v)?.name ?? v} />
         <Ctl label="Time" value={tb} options={TIMEBASES} onChange={(v) => { setPrefs({ timebase: v }); seek(t); }} format={(v) => `${v} s`} title="Seconds per page" />
         <Ctl label="Sens" value={prefs.sensitivity} options={SENSITIVITIES} onChange={(v) => setPrefs({ sensitivity: v })} format={(v) => `${v} µV/mm`} title="Sensitivity (↑/↓)" />
         <div className="sep" />

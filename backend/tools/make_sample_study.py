@@ -99,6 +99,54 @@ ID=SYNTH-{name.upper()}
 """
 
 
+def write_edf(path: str, data: np.ndarray, fs: int, name: str, bdf: bool, annotations: list[tuple[float, float, str]]) -> None:
+    """Write EDF+ (int16) or BDF+ (int24) with an annotations signal."""
+    n_ch, n = data.shape
+    rec_dur = 1
+    nrec = n // fs
+    ann_bytes = 120
+    bps = 3 if bdf else 2
+    ann_samples = ann_bytes // bps
+    labels = [f"EEG {c}" if c != "ECG" else "ECG" for c in CHANNELS] + ["BDF Annotations" if bdf else "EDF Annotations"]
+    ns = len(labels)
+    dmax = 8388607 if bdf else 32767
+    pmax = 3200.0
+    def f(v, w):
+        b = str(v).encode("ascii")[:w]
+        return b + b" " * (w - len(b))
+    hdr = (b"\xffBIOSEMI" if bdf else f("0", 8))
+    hdr += f(f"SYNTH-{name.upper()} X 01-JAN-1900 {name.capitalize()}_Test", 80)
+    hdr += f("Startdate 15-DEC-2026 X X X", 80) + f("15.12.26", 8) + f("09.00.00", 8)
+    hdr += f(256 * (ns + 1), 8) + f("BDF+C" if bdf else "EDF+C", 44) + f(nrec, 8) + f(rec_dur, 8) + f(ns, 4)
+    for lab in labels: hdr += f(lab, 16)
+    for _ in labels: hdr += f("", 80)
+    for lab in labels: hdr += f("" if "Annotations" in lab else "uV", 8)
+    for lab in labels: hdr += f(-1 if "Annotations" in lab else -pmax, 8)
+    for lab in labels: hdr += f(1 if "Annotations" in lab else pmax, 8)
+    for lab in labels: hdr += f(-dmax - 1 if not bdf or "Annotations" not in lab else -8388608, 8)
+    for lab in labels: hdr += f(dmax, 8)
+    for _ in labels: hdr += f("", 80)
+    for lab in labels: hdr += f(ann_samples if "Annotations" in lab else fs, 8)
+    for _ in labels: hdr += f("", 32)
+    gain = (2 * pmax) / (2 * dmax + 1)
+    digital = np.clip(np.round((data + pmax) / gain - dmax - 1), -dmax - 1, dmax).astype(np.int64)
+    with open(path, "wb") as fh:
+        fh.write(hdr)
+        for r in range(nrec):
+            for c in range(n_ch):
+                seg = digital[c, r * fs:(r + 1) * fs]
+                if bdf:
+                    u = (seg & 0xFFFFFF).astype("<u4").view(np.uint8).reshape(-1, 4)[:, :3]
+                    fh.write(u.tobytes())
+                else:
+                    fh.write(seg.astype("<i2").tobytes())
+            tal = f"+{r}\x14\x14\x00".encode()
+            for onset, dur, text in annotations:
+                if r <= onset < r + 1:
+                    tal += f"+{onset}\x15{dur}\x14{text}\x14\x00".encode()
+            fh.write(tal[:ann_samples * bps].ljust(ann_samples * bps, b"\x00"))
+
+
 def write_block(fh, x: np.ndarray) -> None:
     ints = np.clip(np.round(x / CAL), -32768, 32767).astype("<i2")
     fh.write(ints.T.tobytes())
@@ -112,9 +160,15 @@ def main() -> None:
     ap.add_argument("--fs", type=int, default=256)
     ap.add_argument("--grow", type=int, default=0)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--format", choices=["lay", "edf", "bdf"], default="lay")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     rng = np.random.default_rng(a.seed)
+    if a.format != "lay":
+        data = synth(a.fs, 0.0, a.minutes * 60, (120.0, 165.0), rng)
+        write_edf(os.path.join(a.outdir, f"{a.name}.{a.format}"), data, a.fs, a.name, a.format == "bdf",
+                  [(5.0, 0.0, "Recording start (synthetic)"), (60.0, 2.0, "Eyes closed")])
+        return
     dat_name = f"{a.name}.dat"
     seizure = (120.0, 165.0)
     with open(os.path.join(a.outdir, dat_name), "wb") as fh:

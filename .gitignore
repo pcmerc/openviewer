@@ -9,3 +9,6 @@ frontend/dist/
 # Never commit study data
 *.lay
 *.dat
+sample-data/
+*.edf
+*.bdf

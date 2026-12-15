@@ -17,10 +17,10 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_roles
 from ..config import get_settings
-from ..datfile import sample_count
 from ..db import get_db
-from ..eeg import MONTAGES, compute_trends, render_window
-from ..layfile import LayError, dat_path_for, read_lay, sanitize_comment_text
+from ..eeg import MONTAGES, available_montages, compute_trends, render_window
+from ..formats import FormatError, Recording, open_recording
+from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, Study, StudyPresence
 from ..writeback import WritebackError, write_annotations
@@ -45,18 +45,18 @@ def load_study(db: Session, request: Request, p: Principal, study_id: str) -> tu
     return study, loc
 
 
-def _open_files(study: Study, loc: Location):
-    lay = os.path.join(loc.path, study.rel_path)
-    if not loc.contains(lay) or os.path.islink(lay):
+def _open_files(study: Study, loc: Location) -> Recording:
+    path = os.path.join(loc.path, study.rel_path)
+    if not loc.contains(path) or os.path.islink(path):
         raise HTTPException(404, "study not found")
     try:
-        info, _ = read_lay(lay)
-    except (OSError, LayError):
+        return open_recording(path, loc.contains)
+    except (OSError, FormatError, UnicodeError):
         raise HTTPException(409, "study files unavailable") from None
-    dat = dat_path_for(lay, info)
-    if not loc.contains(dat) or os.path.islink(dat) or not os.path.isfile(dat):
-        raise HTTPException(409, "study data unavailable")
-    return info, dat
+
+
+def writeback_enabled(loc: Location, study: Study) -> bool:
+    return loc.allow_comment_writeback and study.format == "persyst-lay"
 
 
 def study_summary(s: Study, loc: Location) -> dict:
@@ -111,24 +111,20 @@ def list_studies(
 @router.get("/studies/{study_id}")
 def get_study(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     study, loc = load_study(db, request, p, study_id)
-    info, dat = _open_files(study, loc)
-    n = sample_count(dat, info)
+    rec = _open_files(study, loc)
+    n = rec.sample_count()
     audit.record(p.sub, "study.open", actor_name=p.display, study_id=study.id, ip=p.ip)
-    pt = info.patient
+    pt = rec.patient
     return {
         **study_summary(study, loc),
-        "duration_seconds": n / info.sampling_rate,
+        "duration_seconds": n / rec.sampling_rate,
         "total_samples": n,
-        "patient": {
-            "name": study.patient_name,
-            "id": pt.get("ID", ""),
-            "sex": pt.get("Sex", ""),
-            "birth_date": pt.get("BirthDate", ""),
-        },
-        "channels": [lbl for lbl, _ in info.channels],
-        "montages": [{"id": k, "name": v} for k, v in MONTAGES.items()],
-        "sample_times": [[s, t] for s, t in info.sample_times[:10000]],
-        "writeback_enabled": loc.allow_comment_writeback,
+        "format": rec.format_id,
+        "patient": {"name": study.patient_name, "id": pt.id, "sex": pt.sex, "birth_date": pt.birth_date},
+        "channels": [lbl for lbl, _ in rec.channels],
+        "montages": [{"id": k, "name": MONTAGES[k]} for k in available_montages(rec)],
+        "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
+        "writeback_enabled": writeback_enabled(loc, study),
         "categories": CATEGORIES,
         "can_annotate": bool(p.roles & {ROLE_USER, ROLE_ADMIN}),
     }
@@ -140,7 +136,7 @@ def get_data(
     request: Request,
     start: float = Query(0.0, ge=0),
     duration: float = Query(10.0, gt=0),
-    montage: Literal["referential", "average", "double_banana", "transverse"] = "referential",
+    montage: Literal["referential", "average", "double_banana", "transverse", "reduced"] = "referential",
     lff: float | None = Query(None, gt=0, le=100),
     hff: float | None = Query(None, gt=0, le=1000),
     notch: int | None = Query(None),
@@ -155,14 +151,17 @@ def get_data(
         raise HTTPException(422, f"duration must be <= {s.max_window_seconds}")
     max_points = min(max_points, s.max_points_per_channel)
     study, loc = load_study(db, request, p, study_id)
-    info, dat = _open_files(study, loc)
-    w = render_window(dat, info, start, duration, montage, lff, hff, notch, max_points)
+    rec = _open_files(study, loc)
+    # Bound work per request regardless of what the file header claims.
+    if duration * rec.sampling_rate * max(1, rec.waveform_count) > 50_000_000:
+        raise HTTPException(422, "requested window too large for this recording; use a shorter timebase")
+    w = render_window(rec, start, duration, montage, lff, hff, notch, max_points)
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
     return {
         "labels": w.labels,
         "start_sample": w.first_sample,
         "n_samples": w.n_samples,
-        "sampling_rate": info.sampling_rate,
+        "sampling_rate": rec.sampling_rate,
         "total_samples": w.total_samples,
         "decimated": w.decimated,
         "points": int(w.data.shape[1]),
@@ -178,12 +177,12 @@ _trend_lock = threading.Lock()
 @router.get("/studies/{study_id}/trends")
 def get_trends(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     study, loc = load_study(db, request, p, study_id)
-    info, dat = _open_files(study, loc)
-    key = (study.id, os.path.getsize(dat), study.lay_sha256)
+    rec = _open_files(study, loc)
+    key = (study.id, rec.sample_count(), study.primary_sha256)
     with _trend_lock:
         cached = _trend_cache.get(key)
     if cached is None:
-        cached = compute_trends(dat, info)
+        cached = compute_trends(rec)
         with _trend_lock:
             _trend_cache[key] = cached
             while len(_trend_cache) > 32:
@@ -293,6 +292,16 @@ def live_state(study_id: str, request: Request, p: Principal = Depends(current_p
 
 
 def _writeback(db: Session, loc: Location, study: Study) -> str | None:
+    if study.format != "persyst-lay":
+        # Formats such as EDF are not rewritten; comments live in the database
+        # (and can be exported) so the original recording stays untouched.
+        db.execute(
+            update(Annotation)
+            .where(Annotation.study_id == study.id, Annotation.origin == "app")
+            .values(writeback_state="disabled")
+        )
+        db.commit()
+        return None
     try:
         write_annotations(db, loc, study)
         return None

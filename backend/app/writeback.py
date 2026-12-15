@@ -110,8 +110,8 @@ def write_annotations(db: Session, loc: Location, study: Study) -> None:
                 a.file_line = lines.get(a.id)
                 a.writeback_state = "written"
             st = os.stat(path)
-            study.lay_mtime_ns = st.st_mtime_ns
-            study.lay_sha256 = hashlib.sha256(new_raw).hexdigest()
+            study.primary_mtime_ns = st.st_mtime_ns
+            study.primary_sha256 = hashlib.sha256(new_raw).hexdigest()
             db.commit()
         except Exception as exc:
             db.rollback()

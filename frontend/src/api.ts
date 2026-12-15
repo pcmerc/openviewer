@@ -30,6 +30,7 @@ export interface StudySummary {
 
 export interface StudyDetail extends StudySummary {
   total_samples: number;
+  format: string;
   patient: { name: string; id: string; sex: string; birth_date: string };
   channels: string[];
   montages: { id: string; name: string }[];

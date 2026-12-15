@@ -67,14 +67,18 @@ def test_read_window_and_montages(study_root):
     assert data.shape[1] == 0
     bb = build_montage(info, "double_banana")
     assert bb[0].label == "Fp1-F7" and len(bb) == 19  # 18 pairs + ECG
-    w = render_window(dat, info, 10, 10, "double_banana", 1.0, 70.0, 60, 1000)
+    from app.formats import open_recording
+
+    rec = open_recording(str(lay), lambda p: True)
+    w = render_window(rec, 10, 10, "double_banana", 1.0, 70.0, 60, 1000)
     assert w.decimated and w.data.shape == (19, 1000) and w.n_samples == 2560
     assert np.isfinite(w.data).all()
 
 
 def test_trends(study_root):
-    info, _ = read_lay(str(study_root / "icu" / "alpha.lay"))
-    t = compute_trends(str(study_root / "icu" / "alpha.dat"), info, max_columns=50)
+    from app.formats import open_recording
+
+    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True), max_columns=50)
     assert set(t["spectrogram"]) == {"left", "right"}
     assert len(t["times"]) == len(t["spectrogram"]["left"]) > 0
     assert set(t["aeeg"]) == {"left", "right"}
@@ -87,10 +91,105 @@ def test_trends(study_root):
 
 
 def test_ratio_trends(study_root):
-    info, _ = read_lay(str(study_root / "icu" / "alpha.lay"))
-    t = compute_trends(str(study_root / "icu" / "alpha.dat"), info, max_columns=50)
+    from app.formats import open_recording
+
+    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True), max_columns=50)
     adr = np.array(t["ratios"]["adr"]["left"])
     times = np.array(t["times"])
     # Left-sided 3 Hz discharge lowers the left alpha/delta ratio during the seizure.
     assert adr[(times > 135) & (times < 160)].mean() < adr[times < 100].mean()
     assert all(0 <= v <= 100 for v in t["ratios"]["suppression"]["left"])
+
+
+@pytest.mark.parametrize("fmt", ["edf", "bdf"])
+def test_edf_bdf_reader(tmp_path, fmt):
+    import subprocess, sys, os
+
+    from app.formats import open_recording
+
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "..", "tools", "make_sample_study.py"),
+                    str(tmp_path), "--name", "zeta", "--minutes", "1", "--format", fmt], check=True)
+    rec = open_recording(str(tmp_path / f"zeta.{fmt}"), lambda p: True)
+    assert rec.format_id == fmt and rec.sampling_rate == 256
+    assert len(rec.channels) == 20 and rec.channels[0][0] == "EEG Fp1"
+    assert rec.sample_count() == 60 * 256
+    assert rec.patient.name == "Zeta Test" and rec.patient.id == "SYNTH-ZETA"
+    assert rec.test_date == "12/15/2026" and rec.test_time == "09:00:00"
+    assert [(c.time, c.text) for c in rec.comments] == [(5.0, "Recording start (synthetic)"), (60.0 - 0, "Eyes closed")][: len(rec.comments)]
+    assert rec.comments[0].text == "Recording start (synthetic)"
+    data, first = rec.read(1000, 600)  # spans a record boundary
+    assert data.shape == (20, 600) and first == 1000
+    # Physical values round-trip within quantisation error and in a plausible µV range.
+    assert np.abs(data[:19]).max() < 1000 and np.abs(data).max() > 5
+    from app.eeg import build_montage
+
+    assert build_montage(rec, "double_banana")[0].label == "Fp1-F7"
+
+
+def test_edf_rejects_garbage(tmp_path):
+    from app.formats import FormatError, open_recording
+
+    p = tmp_path / "bad.edf"
+    p.write_bytes(b"0       " + b"x" * 248)
+    with pytest.raises(FormatError):
+        open_recording(str(p), lambda p: True)
+    p.write_bytes(b"nonsense")
+    with pytest.raises(FormatError):
+        open_recording(str(p), lambda p: True)
+
+
+def _edf_header(ns: int, spr: int) -> bytes:
+    def f(v, w):
+        b = str(v).encode()[:w]
+        return b + b" " * (w - len(b))
+
+    h = f("0", 8) + f("X", 80) + f("X", 80) + f("01.01.20", 8) + f("00.00.00", 8) + f(256 * (ns + 1), 8)
+    h += f("", 44) + f(1, 8) + f(1, 8) + f(ns, 4)
+    for w, v in ((16, "A"), (80, ""), (8, "uV"), (8, -1), (8, 1), (8, -32768), (8, 32767), (80, ""), (8, spr), (32, "")):
+        h += b"".join(f(v, w) for _ in range(ns))
+    return h
+
+
+def test_edf_huge_record_rejected(tmp_path):
+    from app.formats import FormatError, open_recording
+
+    ok = tmp_path / "ok.edf"
+    ok.write_bytes(_edf_header(2, 1000) + b"\0" * 4000)
+    assert open_recording(str(ok), lambda p: True).sampling_rate == 1000
+    huge = tmp_path / "huge.edf"  # 40 x 999999 int16 samples = ~80 MB per record
+    huge.write_bytes(_edf_header(40, 999_999))
+    with pytest.raises(FormatError, match="too large"):
+        open_recording(str(huge), lambda p: True)
+
+
+REDUCED_LAY = (
+    "[FileInfo]\r\nFile=r.dat\r\nFileType=Interleaved\r\nSamplingRate=256\r\nHeaderLength=0\r\n"
+    "Calibration=0.0153\r\nWaveformCount=4\r\nDataType=0\r\n\r\n[ChannelMap]\r\nF7=1\r\nF8=2\r\nTP9=3\r\nTP10=4\r\n\r\n"
+    "[SampleTimes]\r\n0=57107.948827\r\n\r\n[Patient]\r\nFirst=A\r\nLast=B\r\nTestTime=15:51:47.948827\r\n"
+)
+
+
+def test_reduced_electrode_set(tmp_path):
+    """4-channel F7/F8/TP9/TP10 recordings (REMI-style) get a matching montage and trends."""
+    from app.eeg import available_montages, build_montage
+    from app.formats import open_recording
+
+    (tmp_path / "r.lay").write_bytes(REDUCED_LAY.encode())
+    rng = np.random.default_rng(0)
+    (rng.normal(0, 2000, (256 * 60, 4))).astype("<i2").tofile(tmp_path / "r.dat")
+    rec = open_recording(str(tmp_path / "r.lay"), lambda p: True)
+    assert available_montages(rec) == ["reduced", "referential", "average"]
+    assert [d.label for d in build_montage(rec, "reduced")] == [
+        "F7", "TP9", "F7-TP9", "F8", "TP10", "F8-TP10", "F7-F8", "TP9-TP10", "F7-TP10", "F8-TP9",
+    ]
+    t = compute_trends(rec, max_columns=10)
+    assert set(t["spectrogram"]) == {"left", "right"} and set(t["aeeg"]) == {"left", "right"}
+    assert len(t["ratios"]["adr"]["left"]) == len(t["times"]) > 0
+
+
+def test_full_1020_montages_unchanged(study_root):
+    from app.eeg import available_montages
+    from app.formats import open_recording
+
+    rec = open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True)
+    assert available_montages(rec) == ["referential", "average", "double_banana", "transverse"]

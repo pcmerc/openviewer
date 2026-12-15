@@ -19,8 +19,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
-from .datfile import sample_count
-from .layfile import LayError, dat_path_for, read_lay
+from .formats import FormatError, open_recording, reader_for
 from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
 from .models import Annotation, Study, StudyPresence
@@ -30,7 +29,7 @@ log = logging.getLogger("openviewer.scanner")
 MAX_DEPTH = 8
 
 
-def _iter_lay_files(loc: Location):
+def _iter_study_files(loc: Location):
     stack = [(loc.path, 0)]
     while stack:
         d, depth = stack.pop()
@@ -44,7 +43,7 @@ def _iter_lay_files(loc: Location):
                         if entry.is_dir(follow_symlinks=False):
                             if depth < MAX_DEPTH:
                                 stack.append((entry.path, depth + 1))
-                        elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".lay"):
+                        elif entry.is_file(follow_symlinks=False) and reader_for(entry.name) is not None:
                             yield entry.path
                     except OSError:
                         continue
@@ -52,10 +51,18 @@ def _iter_lay_files(loc: Location):
             log.warning("location %s: directory unreadable", loc.id)
 
 
-def _patient_name(p: dict[str, str]) -> str:
-    last = p.get("Last", "").strip()
-    first = " ".join(x for x in (p.get("First", "").strip(), p.get("MI", "").strip()) if x)
-    return ", ".join(x for x in (last, first) if x)
+def _fingerprint(path: str) -> str:
+    """Content hash for small header files; size+mtime for large data files."""
+    st = os.stat(path)
+    if st.st_size <= 4 * 1024 * 1024:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    return hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()
+
+
+def _data_size(primary: str, aux: list[str]) -> int:
+    d = os.path.dirname(primary)
+    return os.path.getsize(primary) + sum(os.path.getsize(os.path.join(d, a)) for a in aux)
 
 
 def sync_file_comments(db: Session, study: Study, comments) -> None:
@@ -85,48 +92,47 @@ def sync_file_comments(db: Session, study: Study, comments) -> None:
         study.annotations_rev = (study.annotations_rev or 0) + 1
 
 
-def scan_study(db: Session, loc: Location, lay_path: str, study: Study | None) -> Study:
-    rel = os.path.relpath(lay_path, loc.path)
+def scan_study(db: Session, loc: Location, path: str, study: Study | None) -> Study:
+    rel = os.path.relpath(path, loc.path)
     if study is None:
         study = Study(location_id=loc.id, rel_path=rel)
         db.add(study)
         db.flush()
     with study_lock(db, study.id):
-        st = os.stat(lay_path)
+        st = os.stat(path)
         try:
-            info, raw = read_lay(lay_path)
-            dat = dat_path_for(lay_path, info)
-            if not loc.contains(dat) or os.path.islink(dat):
-                raise LayError("data file outside location")
-            dat_size = os.path.getsize(dat)
-            n = sample_count(dat, info)
-        except (LayError, OSError, UnicodeError) as exc:
+            rec = open_recording(path, loc.contains)
+            aux = [os.path.basename(f) for f in rec.files[1:]]
+            data_size = _data_size(path, aux)
+            n = rec.sample_count()
+        except (FormatError, OSError, UnicodeError) as exc:
             study.status = "error"
-            study.error = (str(exc) if isinstance(exc, LayError) else type(exc).__name__)[:200]
-            study.lay_mtime_ns = st.st_mtime_ns
+            study.error = (str(exc) if isinstance(exc, FormatError) else type(exc).__name__)[:200]
+            study.primary_mtime_ns = st.st_mtime_ns
             study.updated_at = datetime.now(timezone.utc)
             db.commit()
             return study
-        p = info.patient
+        p = rec.patient
         study.status = "ok"
         study.error = None
-        study.patient_name = _patient_name(p)[:200]
-        study.patient_id = p.get("ID", "")[:100]
-        study.patient_sex = p.get("Sex", "")[:16]
-        study.birth_date = p.get("BirthDate", "")[:32]
-        study.test_date = p.get("TestDate", "")[:32]
-        study.test_time = p.get("TestTime", "")[:32]
-        study.sampling_rate = info.sampling_rate
-        study.channel_count = info.waveform_count
-        study.duration_seconds = n / info.sampling_rate
-        study.lay_mtime_ns = st.st_mtime_ns
-        study.lay_sha256 = hashlib.sha256(raw).hexdigest()
-        if study.dat_size and dat_size > study.dat_size:
+        study.format = rec.format_id
+        study.patient_name = p.name[:200]
+        study.patient_id = p.id[:100]
+        study.patient_sex = p.sex[:16]
+        study.birth_date = p.birth_date[:32]
+        study.test_date = rec.test_date[:32]
+        study.test_time = rec.test_time[:32]
+        study.sampling_rate = rec.sampling_rate
+        study.channel_count = len(rec.channels)
+        study.duration_seconds = n / rec.sampling_rate
+        study.primary_mtime_ns = st.st_mtime_ns
+        study.primary_sha256 = _fingerprint(path)
+        if study.data_size and data_size > study.data_size:
             study.last_growth_at = datetime.now(timezone.utc)
-        study.dat_size = dat_size
-        study.dat_filename = info.dat_filename
+        study.data_size = data_size
+        study.aux_files = aux
         study.updated_at = datetime.now(timezone.utc)
-        sync_file_comments(db, study, info.comments)
+        sync_file_comments(db, study, rec.comments)
         db.commit()
     return study
 
@@ -135,22 +141,22 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
     stats = {"seen": 0, "updated": 0, "errors": 0, "missing": 0}
     known = {s.rel_path: s for s in db.scalars(select(Study).where(Study.location_id == loc.id)).all()}
     found: set[str] = set()
-    for lay_path in _iter_lay_files(loc):
-        rel = os.path.relpath(lay_path, loc.path)
+    for path in _iter_study_files(loc):
+        rel = os.path.relpath(path, loc.path)
         found.add(rel)
         stats["seen"] += 1
         study = known.get(rel)
         try:
-            st = os.stat(lay_path)
-            if study is not None and study.status == "ok" and study.lay_mtime_ns == st.st_mtime_ns:
-                # .lay unchanged: only the data file may have grown (live recording).
+            st = os.stat(path)
+            if study is not None and study.status == "ok" and study.primary_mtime_ns == st.st_mtime_ns:
+                # Header unchanged: only a data file may have grown (live recording).
                 try:
-                    dat_size = os.path.getsize(os.path.join(os.path.dirname(lay_path), study.dat_filename))
+                    data_size = _data_size(path, list(study.aux_files or []))
                 except OSError:
-                    dat_size = -1
-                if dat_size == study.dat_size:
+                    data_size = -1
+                if data_size == study.data_size:
                     continue
-            study = scan_study(db, loc, lay_path, study)
+            study = scan_study(db, loc, path, study)
             stats["updated"] += 1
             if study.status == "error":
                 stats["errors"] += 1

@@ -1,0 +1,15 @@
+# Watched study locations. Each path is a mount inside the container
+# (SMB via cifs, NFS, or EFS). Users see a location's studies only if they
+# belong to one of its groups (group names as they arrive in the token).
+locations:
+  - id: neuro-icu
+    name: Neuro ICU
+    path: /mnt/studies/neuro-icu        # e.g. EFS access point
+    groups: [eeg-neuro-icu, eeg-readers]
+    allow_comment_writeback: true        # write comments into .lay [Comments]
+
+  - id: emu
+    name: Epilepsy Monitoring Unit
+    path: /mnt/studies/emu               # e.g. NFS export
+    groups: [eeg-emu, eeg-readers]
+    allow_comment_writeback: true

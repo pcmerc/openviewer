@@ -38,7 +38,7 @@ class Study(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     location_id: Mapped[str] = mapped_column(String(64), index=True)
-    rel_path: Mapped[str] = mapped_column(Text)  # .lay path relative to the location root
+    rel_path: Mapped[str] = mapped_column(Text)  # primary file, relative to the location root
     status: Mapped[str] = mapped_column(String(16), default="ok")  # ok | error | missing
     error: Mapped[str | None] = mapped_column(String(200), nullable=True)  # never contains PHI
 
@@ -53,10 +53,11 @@ class Study(Base):
     channel_count: Mapped[int] = mapped_column(Integer, default=0)
     duration_seconds: Mapped[float] = mapped_column(Float, default=0)
 
-    lay_mtime_ns: Mapped[int] = mapped_column(BigInteger, default=0)
-    lay_sha256: Mapped[str] = mapped_column(String(64), default="")
-    dat_size: Mapped[int] = mapped_column(BigInteger, default=0)
-    dat_filename: Mapped[str] = mapped_column(String(255), default="")
+    primary_mtime_ns: Mapped[int] = mapped_column(BigInteger, default=0)
+    primary_sha256: Mapped[str] = mapped_column(String(64), default="")
+    data_size: Mapped[int] = mapped_column(BigInteger, default=0)
+    aux_files: Mapped[list] = mapped_column(JSON, default=list)  # other files of the recording (basenames)
+    format: Mapped[str] = mapped_column(String(32), default="")
 
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)

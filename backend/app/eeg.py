@@ -8,16 +8,13 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import signal as sps
 
-from .datfile import read_window, sample_count
-from .layfile import LayInfo
+from .formats import Recording
 
 # ---------------------------------------------------------------- labels / montages
 
 _ALIASES = {"T7": "T3", "T8": "T4", "P7": "T5", "P8": "T6"}
-_EEG_1020 = {
-    "FP1", "FP2", "F7", "F3", "FZ", "F4", "F8", "T3", "C3", "CZ", "C4", "T4",
-    "T5", "P3", "PZ", "P4", "T6", "O1", "O2", "A1", "A2", "FPZ", "OZ",
-}
+# 10-20 / 10-10 electrode names (after normalization), plus mastoid/ear references.
+_EEG_RE = re.compile(r"^(FP|AF|F|FC|FT|C|CP|TP|T|P|PO|O|I|N)(\d{1,2}|Z)$|^(A|M)[12]$")
 
 
 def normalize_label(label: str) -> str:
@@ -27,8 +24,27 @@ def normalize_label(label: str) -> str:
     return _ALIASES.get(s, s)
 
 
+def display_label(label: str) -> str:
+    """Short label for display: 'EEG Fp1-Ref' -> 'Fp1'."""
+    s = re.sub(r"^EEG[\s_-]+", "", label.strip(), flags=re.I)
+    return re.sub(r"[-_](REF|LE|AVG|AV|A1A2|M1M2)$", "", s, flags=re.I) or label
+
+
 def is_eeg(label: str) -> bool:
-    return normalize_label(label) in _EEG_1020
+    return bool(_EEG_RE.match(normalize_label(label)))
+
+
+def is_scalp(label: str) -> bool:
+    """EEG electrode excluding ear/mastoid references (excluded from the average)."""
+    return is_eeg(label) and not re.match(r"^(A|M)[12]$", normalize_label(label))
+
+
+def hemisphere(label: str) -> str | None:
+    """'left' for odd-numbered electrodes, 'right' for even, None for midline/other."""
+    m = re.search(r"(\d+)$", normalize_label(label))
+    if not m or not is_eeg(label):
+        return None
+    return "left" if int(m.group(1)) % 2 else "right"
 
 
 DOUBLE_BANANA = [
@@ -48,7 +64,52 @@ MONTAGES = {
     "average": "Average reference",
     "double_banana": "Bipolar longitudinal (double banana)",
     "transverse": "Bipolar transverse",
+    "reduced": "Reduced (left/right)",
 }
+REDUCED_MAX_ELECTRODES = 12
+
+
+def _sides(info: Recording) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+    left = [(l, i) for l, i in info.channels if hemisphere(l) == "left"]
+    right = [(l, i) for l, i in info.channels if hemisphere(l) == "right"]
+    return left, right
+
+
+def _reduced(info: Recording) -> list["Derivation"]:
+    """Montage for reduced electrode sets (e.g. F7/TP9/F8/TP10).
+
+    Per hemisphere: referential channels then the within-hemisphere chain; then
+    cross-hemisphere pairs and diagonals. For F7, TP9, F8, TP10 this yields
+    F7, TP9, F7-TP9, F8, TP10, F8-TP10, F7-F8, TP9-TP10, F7-TP10, F8-TP9.
+    """
+    L, R = _sides(info)
+    out: list[Derivation] = []
+    for side in (L, R):
+        out += [Derivation(display_label(l), i, None) for l, i in side]
+        out += [Derivation(f"{display_label(a[0])}-{display_label(b[0])}", a[1], b[1]) for a, b in zip(side, side[1:])]
+    for a, b in zip(L, R):
+        out.append(Derivation(f"{display_label(a[0])}-{display_label(b[0])}", a[1], b[1]))
+    for k in range(min(len(L), len(R)) - 1):
+        out.append(Derivation(f"{display_label(L[k][0])}-{display_label(R[k + 1][0])}", L[k][1], R[k + 1][1]))
+        out.append(Derivation(f"{display_label(R[k][0])}-{display_label(L[k + 1][0])}", R[k][1], L[k + 1][1]))
+    return out
+
+
+def available_montages(info: Recording) -> list[str]:
+    """Montages that make sense for this recording's electrodes, best first."""
+    n_eeg = sum(1 for l, _ in info.channels if is_eeg(l))
+    ids = []
+    for m in MONTAGES:
+        if m == "reduced" and not (2 <= n_eeg <= REDUCED_MAX_ELECTRODES and all(_sides(info))):
+            continue
+        n_bip = sum(1 for d in build_montage(info, m) if d.minus is not None and d.minus >= 0)
+        if m in ("double_banana", "transverse") and n_bip < 4:
+            continue
+        ids.append(m)
+    if "reduced" in ids:
+        ids.remove("reduced")
+        ids.insert(0, "reduced")
+    return ids
 
 
 @dataclass
@@ -58,13 +119,15 @@ class Derivation:
     minus: int | None  # waveform index, None = as recorded, -1 = average
 
 
-def build_montage(info: LayInfo, montage: str) -> list[Derivation]:
+def build_montage(info: Recording, montage: str) -> list[Derivation]:
     if montage == "referential":
-        return [Derivation(lbl, idx, None) for lbl, idx in info.channels]
+        return [Derivation(display_label(lbl), idx, None) for lbl, idx in info.channels]
     if montage == "average":
-        return [Derivation(f"{lbl}-Avg", idx, -1) for lbl, idx in info.channels if is_eeg(lbl)] + [
-            Derivation(lbl, idx, None) for lbl, idx in info.channels if not is_eeg(lbl)
+        return [Derivation(f"{display_label(lbl)}-Avg", idx, -1) for lbl, idx in info.channels if is_eeg(lbl)] + [
+            Derivation(display_label(lbl), idx, None) for lbl, idx in info.channels if not is_eeg(lbl)
         ]
+    if montage == "reduced":
+        return _reduced(info) + [Derivation(display_label(l), i, None) for l, i in info.channels if not is_eeg(l)]
     pairs = {"double_banana": DOUBLE_BANANA, "transverse": TRANSVERSE}.get(montage)
     if pairs is None:
         raise ValueError("unknown montage")
@@ -74,15 +137,15 @@ def build_montage(info: LayInfo, montage: str) -> list[Derivation]:
     out = []
     for a, b in pairs:
         if a in by_name and b in by_name:
-            out.append(Derivation(f"{by_name[a][0]}-{by_name[b][0]}", by_name[a][1], by_name[b][1]))
+            out.append(Derivation(f"{display_label(by_name[a][0])}-{display_label(by_name[b][0])}", by_name[a][1], by_name[b][1]))
     # Keep non-EEG channels (ECG, EMG, EOG, ...) visible below the montage.
-    out += [Derivation(lbl, idx, None) for lbl, idx in info.channels if not is_eeg(lbl)]
+    out += [Derivation(display_label(lbl), idx, None) for lbl, idx in info.channels if not is_eeg(lbl)]
     return out
 
 
-def apply_montage(info: LayInfo, data: np.ndarray, derivs: list[Derivation]) -> np.ndarray:
+def apply_montage(info: Recording, data: np.ndarray, derivs: list[Derivation]) -> np.ndarray:
     if any(d.minus == -1 for d in derivs):
-        eeg_idx = [idx for lbl, idx in info.channels if is_eeg(lbl)]
+        eeg_idx = [idx for lbl, idx in info.channels if is_scalp(lbl)]
         avg = data[eeg_idx].mean(axis=0) if eeg_idx else np.zeros(data.shape[1], np.float32)
     out = np.empty((len(derivs), data.shape[1]), dtype=np.float32)
     for i, d in enumerate(derivs):
@@ -146,8 +209,7 @@ class Window:
 
 
 def render_window(
-    dat_path: str,
-    info: LayInfo,
+    info: Recording,
     start_s: float,
     duration_s: float,
     montage: str,
@@ -161,14 +223,14 @@ def render_window(
     pad = int(round(filter_padding_seconds(lff) * fs)) if (lff or hff or notch) else 0
     start = int(round(start_s * fs))
     n = int(round(duration_s * fs))
-    raw, first = read_window(dat_path, info, max(0, start - pad), n + pad + (start - max(0, start - pad)))
+    raw, first = info.read(max(0, start - pad), n + pad + (start - max(0, start - pad)))
     lead = start - first
     x = apply_montage(info, raw, derivs)
     x = apply_filters(x, fs, lff, hff, notch)
     x = x[:, max(0, lead): max(0, lead) + n]
     nshown = x.shape[1]
     x, dec = minmax_decimate(x, max_points)
-    return Window([d.label for d in derivs], x, start, nshown, dec, sample_count(dat_path, info))
+    return Window([d.label for d in derivs], x, start, nshown, dec, info.sample_count())
 
 
 # ---------------------------------------------------------------- trends
@@ -178,29 +240,43 @@ _LEFT = [("FP1", "F7"), ("F7", "T3"), ("T3", "T5"), ("T5", "O1"), ("FP1", "F3"),
 _RIGHT = [("FP2", "F8"), ("F8", "T4"), ("T4", "T6"), ("T6", "O2"), ("FP2", "F4"), ("F4", "C4"), ("C4", "P4"), ("P4", "O2")]
 
 
-def _hemisphere_pairs(info: LayInfo) -> dict[str, list[tuple[int, int | None]]]:
+def _hemisphere_pairs(info: Recording) -> dict[str, list[tuple[int, int | None]]]:
+    """Signals summarized per hemisphere in trends.
+
+    Standard 10-20 bipolar chains when available; otherwise, for reduced
+    electrode sets, bipolar chains within each hemisphere (e.g. F7-TP9 and
+    F8-TP10), or referential channels per side as a last resort.
+    """
     by_name = {normalize_label(lbl): idx for lbl, idx in info.channels}
     groups: dict[str, list[tuple[int, int | None]]] = {}
     for name, pairs in (("left", _LEFT), ("right", _RIGHT)):
         sel = [(by_name[a], by_name[b]) for a, b in pairs if a in by_name and b in by_name]
-        if sel:
+        if len(sel) >= 2:
             groups[name] = sel
+    if groups:
+        return groups
+    L, R = _sides(info)
+    for name, side in (("left", L), ("right", R)):
+        if len(side) >= 2:
+            groups[name] = [(a[1], b[1]) for a, b in zip(side, side[1:])]
+        elif side:
+            groups[name] = [(side[0][1], None)]
     if not groups:
         eeg = [idx for lbl, idx in info.channels if is_eeg(lbl)] or [idx for _, idx in info.channels]
         groups["all"] = [(i, None) for i in eeg]
     return groups
 
 
-def _aeeg_pair(info: LayInfo, plus: str, minus: str) -> tuple[int, int] | None:
+def _aeeg_pair(info: Recording, plus: str, minus: str) -> tuple[int, int] | None:
     by_name = {normalize_label(lbl): idx for lbl, idx in info.channels}
     if plus in by_name and minus in by_name:
         return by_name[plus], by_name[minus]
     return None
 
 
-def compute_trends(dat_path: str, info: LayInfo, max_columns: int = 1200, epoch_s: float = 4.0) -> dict:
+def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.0) -> dict:
     fs = info.sampling_rate
-    total = sample_count(dat_path, info)
+    total = info.sample_count()
     duration = total / fs
     epoch_n = int(epoch_s * fs)
     if epoch_n < 16 or total < epoch_n:
@@ -209,6 +285,8 @@ def compute_trends(dat_path: str, info: LayInfo, max_columns: int = 1200, epoch_
     starts = np.arange(0, duration - epoch_s + 1e-9, step_s)
     groups = _hemisphere_pairs(info)
     aeeg_pairs = {k: v for k, v in (("left", _aeeg_pair(info, "C3", "P3")), ("right", _aeeg_pair(info, "C4", "P4"))) if v}
+    if not aeeg_pairs:  # reduced montages: first bipolar pair of each hemisphere
+        aeeg_pairs = {k: v[0] for k, v in groups.items() if k != "all" and v and v[0][1] is not None}
     nper = min(epoch_n, int(2 * fs))
     freqs = None
     fmask = None
@@ -220,7 +298,7 @@ def compute_trends(dat_path: str, info: LayInfo, max_columns: int = 1200, epoch_
     sos_supp = sps.butter(2, [0.5, min(30.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 64 else None
     sos_aeeg = sps.butter(2, [2.0, min(15.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 32 else None
     for t0 in starts:
-        raw, _ = read_window(dat_path, info, int(t0 * fs), epoch_n)
+        raw, _ = info.read(int(t0 * fs), epoch_n)
         if raw.shape[1] < nper:
             break
         for name, pairs in groups.items():

@@ -8,6 +8,7 @@ const MONTAGES = [
   ["transverse", "Bipolar transverse"],
   ["average", "Average reference"],
   ["referential", "Referential (as recorded)"],
+  ["reduced", "Reduced (left/right)"],
 ] as const;
 
 export default function Settings({ me }: { me: Me }) {
@@ -66,7 +67,7 @@ export default function Settings({ me }: { me: Me }) {
 
         {tab === "eeg" && (
           <div className="card settings-group">
-            <Setting title="Montage" desc="Montage used when opening a study.">
+            <Setting title="Montage" desc="Preferred montage. Studies with too few electrodes for it open in the best available montage.">
               <Ctl label="Montage" value={prefs.montage} options={MONTAGES.map((m) => m[0]) as string[]} onChange={(v) => set({ montage: v })} format={(v) => MONTAGES.find((m) => m[0] === v)?.[1] ?? v} />
             </Setting>
             <Setting title="Timebase" desc="Seconds of EEG per page.">
