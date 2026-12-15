@@ -16,7 +16,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Area | What it does |
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
-| Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BioSemi BDF / BDF+. Pluggable reader interface for more. |
+| Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
 | Comments | Categories, durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
@@ -303,17 +303,15 @@ when `OV_ENVIRONMENT=production`. Tests run on SQLite by default; set
 ## Format roadmap
 
 Clinical EEG systems write about 70 recording formats. Formats whose readers
-require a Windows vendor SDK are out of scope (Cadwell Easy 3 / Arc,
-Compumedics ProFusion, EBNeuro GaINT, Stellate Harmonie, DeltaMed). The rest,
-in suggested order, depend on getting sample files to validate against:
+require a Windows-only vendor SDK are out of scope. The rest, in suggested
+order, depend on getting sample files to validate against:
 
-1. **Done:** LAY/DAT, EDF / EDF+ (also covers Lifelines / Trackit and
-   Telefactor EDF exports), BioSemi BDF.
+1. **Done:** LAY/DAT, EDF / EDF+ (which also covers the EDF exports most
+   acquisition systems offer), BDF / BDF+.
 2. **Next:** formats with public specifications or mature open-source
-   readers: Micromed `.trc`, Nihon Kohden `.eeg/.pnt`, Natus / Xltek
-   NeuroWorks `.erd`, Nicolet / NicoletOne `.e`, EGI `.mff`, Blackrock
-   `.ns*`, NeuroScan `.cnt`, Mayo MEF.
-3. **Later:** legacy and less common vendors, as demand and sample data allow.
+   readers, by file type: `.trc`, `.eeg` + `.pnt`, `.erd`, `.e`, `.mff`,
+   `.ns*`, `.cnt` and MEF (Multiscale Electrophysiology Format).
+3. **Later:** legacy and less common formats, as demand and sample data allow.
 
 ## Known gaps / next steps
 
