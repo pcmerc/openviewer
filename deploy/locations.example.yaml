@@ -13,3 +13,11 @@ locations:
     path: /mnt/studies/emu               # e.g. NFS export
     groups: [eeg-emu, eeg-readers]
     allow_comment_writeback: true
+
+  # One location per client covers both its in-progress and completed
+  # folders, so a study keeps its comments when it is moved between them.
+  - id: client1
+    name: Client 1
+    path: /mnt/data_store/client1
+    groups: [eeg-client1]
+    allow_comment_writeback: true
