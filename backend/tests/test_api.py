@@ -165,6 +165,28 @@ def test_admin_audit_log(client):
     assert all("Alpha" not in json.dumps(i) for i in items)  # no PHI in audit detail
 
 
+def test_audit_coalescing_on_freshly_booted_host(client, monkeypatch):
+    """time.monotonic() is near zero shortly after boot; the first event must still be recorded."""
+    from app import audit
+    from app.models import AuditEvent
+
+    clock = {"t": 12.0}  # 12 s after boot
+    monkeypatch.setattr(audit.time, "monotonic", lambda: clock["t"])
+
+    def count():
+        from app import db as dbmod
+        with dbmod.session_factory()() as s:
+            return s.query(AuditEvent).filter(AuditEvent.action == "test.coalesce").count()
+
+    audit.record("user-1", "test.coalesce", coalesce=True)
+    assert count() == 1
+    audit.record("user-1", "test.coalesce", coalesce=True)  # within the window: coalesced
+    assert count() == 1
+    clock["t"] += 301
+    audit.record("user-1", "test.coalesce", coalesce=True)
+    assert count() == 2
+
+
 def test_idle_timeout(client):
     dev_login(client)
     from app import db as dbmod
