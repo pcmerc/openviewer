@@ -26,7 +26,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
-| Security | Cognito OIDC (code + PKCE), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
+| Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication required for every sign-in, server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
 | Roles | `admin` (audit log, system status, rescan, comment categories, report templates), `user` (review, comment, write and sign reports), `dev` (API access to system status only, no Admin page). |
 
 ## Architecture
@@ -141,6 +141,44 @@ make the nonce mandatory, which binds each token to a single sign-in attempt.
 With `OV_ALLOW_BEARER_TOKENS=true`, API clients may also send the custom JWT as
 `Authorization: Bearer`. The token's `iss` selects which verifier applies.
 
+### Multi-factor authentication
+
+Every sign-in needs a second factor; there is no setting to turn this off.
+
+* **From the identity provider.** If the ID token (Cognito) or JWT (custom
+  issuer) shows a multi-factor sign-in, nothing more is asked. That means an
+  `amr` value in `OV_MFA_AMR_VALUES` (default `["mfa","hwk","otp"]`, RFC 8176)
+  or an `acr` value in `OV_MFA_ACR_VALUES` (empty by default). Entra ID, Okta
+  and Auth0 send `amr: ["mfa", …]` after MFA. Cognito's own ID tokens carry no
+  `amr`, even when the user pool requires MFA, so add one with a
+  pre-token-generation Lambda if you want Cognito MFA to count.
+* **Otherwise, OpenViewer's authenticator.** Until the second factor is done,
+  the session can only reach the two-factor step, `/api/me` and sign-out. It
+  expires after `OV_MFA_PENDING_MINUTES` (default 10). On first sign-in the
+  person scans a QR code into an authenticator app (TOTP, RFC 6238) and gets
+  ten single-use recovery codes. After that, each sign-in asks for a code.
+  Codes cannot be reused. Five wrong codes in a row lock the authenticator for
+  15 minutes. Passing the step issues a new session id. People can get new
+  recovery codes under Settings → Account. An admin can reset someone's
+  authenticator (lost phone) under Admin → Users; that signs the person out
+  everywhere. Admins cannot reset their own.
+* **Bearer tokens** (`OV_ALLOW_BEARER_TOKENS`) that don't show MFA keep only
+  the `dev` role (system status, no patient data). Reader and admin access by
+  token needs a token that shows MFA.
+* Development sign-in always uses OpenViewer's authenticator.
+
+Authenticator secrets are encrypted in the database with AES-GCM under
+`OV_MFA_SECRET_KEY`. Recovery codes are kept only as keyed hashes.
+`OV_MFA_SECRET_KEY` is 32 random bytes in base64 and is **required in
+production**; keep it in Secrets Manager like the database password:
+
+```bash
+openssl rand -base64 32
+```
+
+If the key is lost or changed, existing authenticators can't be read: an admin
+then resets them and people set them up again.
+
 ## Access control
 
 Study visibility comes from **location permissions**: each watched location in
@@ -183,10 +221,14 @@ two different locations are not followed.
   row per user and study every 5 min), report views, EDF exports (range and
   whether they were anonymized), snapshots, assignments, spectrum and map
   views, candidate searches and reviews, interpretation report views, edits,
-  signatures and addenda (which sections changed, never the text), comment
-  changes and admin actions. A
+  signatures and addenda (which sections changed, never the text),
+  two-factor events, comment changes and admin actions. A
   database trigger makes the table append-only. Stream it to CloudWatch / S3
   Object Lock for long-term retention.
+* Multi-factor authentication for every sign-in: the identity provider's,
+  when its token shows it, otherwise OpenViewer's authenticator app.
+  Set-up, codes (accepted and refused), lockouts, recovery-code use and
+  admin resets are audited.
 * Automatic logoff after 15 minutes of inactivity, enforced on the server,
   with a 60-second warning in the UI. Background polling does not keep a
   session alive.
@@ -359,8 +401,9 @@ order, depend on getting sample files to validate against:
 
 ## Known gaps / next steps
 
-* Advanced automated analytics (spike / seizure detection, artifact
-  reduction, rhythmicity spectrogram, topographic maps) are not implemented.
+* Artifact reduction and a rhythmicity spectrogram are not implemented. The
+  spike and seizure candidate search is a simple screening aid, not a
+  validated detector.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.
 * Video synchronization.

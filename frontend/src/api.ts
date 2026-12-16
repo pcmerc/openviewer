@@ -11,6 +11,23 @@ export interface Me {
   groups: string[];
   csrf_token: string;
   idle_timeout_minutes: number;
+  mfa: {
+    required: boolean; // signed in, but the second factor is still needed
+    method: "idp" | "totp" | "recovery" | "none" | null;
+    enrolled: boolean; // has an OpenViewer authenticator
+    recovery_left: number;
+  };
+}
+
+export interface AdminUser {
+  id: string;
+  name: string;
+  groups: string[];
+  last_sign_in: string | null;
+  authenticator: "enabled" | "pending" | null;
+  locked: boolean;
+  recovery_left: number;
+  me: boolean;
 }
 
 export interface StudySummary {
@@ -230,6 +247,15 @@ export function onUnauthorized(fn: Listener) {
   };
 }
 
+const mfaListeners = new Set<Listener>();
+/** Called when the server says the session still needs its second factor. */
+export function onMfaRequired(fn: Listener) {
+  mfaListeners.add(fn);
+  return () => {
+    mfaListeners.delete(fn);
+  };
+}
+
 async function request<T>(method: string, url: string, body?: unknown, opts: { background?: boolean; signal?: AbortSignal } = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -256,6 +282,7 @@ async function request<T>(method: string, url: string, body?: unknown, opts: { b
     } catch {
       /* ignore */
     }
+    if (res.status === 403 && msg === "mfa_required") mfaListeners.forEach((fn) => fn());
     throw new ApiError(res.status, msg);
   }
   if (res.status === 204) return undefined as T;
@@ -293,6 +320,12 @@ export const api = {
   me: () => request<Me>("GET", "/api/me"),
   devLogin: (username: string, groups: string[]) => request<void>("POST", "/auth/dev-login", { username, groups }),
   logout: () => request<{ logout_url: string }>("POST", "/auth/logout"),
+  mfaSetup: () => request<{ secret: string; uri: string; issuer: string }>("POST", "/auth/mfa/setup"),
+  mfaEnable: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/enable", { code }),
+  mfaVerify: (code: string) => request<{ ok: boolean; recovery_left: number }>("POST", "/auth/mfa/verify", { code }),
+  mfaRecoveryCodes: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/recovery-codes", { code }),
+  adminUsers: () => request<{ items: AdminUser[] }>("GET", "/api/admin/users"),
+  adminMfaReset: (user: string) => request<{ ok: boolean }>("POST", "/api/admin/mfa-reset", { user }),
 
   studies: (f: StudyFilters, background = false) =>
     request<{ items: StudySummary[]; total: number; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> }>(

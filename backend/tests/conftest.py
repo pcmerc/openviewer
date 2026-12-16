@@ -82,3 +82,62 @@ def scan(client):
     from app.scanner import Scanner
 
     Scanner(dbmod.session_factory, client.app.state.locations, 1).run_once()
+
+
+class FakeClock:
+    """Time for TOTP codes, moved on by tests so each code is fresh (codes are single-use)."""
+
+    def __init__(self):
+        import time
+
+        self.t = time.time()
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float = 31) -> None:
+        self.t += seconds
+
+
+@pytest.fixture(autouse=True)
+def mfa_clock(monkeypatch):
+    from app import mfa
+
+    clock = FakeClock()
+    monkeypatch.setattr(mfa, "_now", clock)
+    return clock
+
+
+def totp_secret(sub):
+    """The authenticator secret the app stored for ``sub`` (what the person's phone holds)."""
+    import app.db as dbmod
+    from app import mfa
+    from app.models import UserMfa
+
+    with dbmod.session_factory()() as s:
+        row = s.get(UserMfa, sub)
+        return mfa.decrypt_secret(row.secret_enc, sub)
+
+
+def totp_now(sub):
+    from app import mfa
+
+    mfa._now.advance()
+    return mfa.code_at(totp_secret(sub), mfa.current_step())
+
+
+def complete_mfa(client):
+    """Finish the second factor for the signed-in session (sets up the authenticator the first time)."""
+    me = client.get("/api/me").json()
+    if not me["mfa"]["required"]:
+        return me["csrf_token"]
+    h = {"X-CSRF-Token": me["csrf_token"]}
+    if not me["mfa"]["enrolled"]:
+        assert client.post("/auth/mfa/setup", headers=h).status_code == 200
+        r = client.post("/auth/mfa/enable", json={"code": totp_now(me["sub"])}, headers=h)
+    else:
+        r = client.post("/auth/mfa/verify", json={"code": totp_now(me["sub"])}, headers=h)
+    assert r.status_code == 200, r.text
+    me = client.get("/api/me").json()
+    assert not me["mfa"]["required"]
+    return me["csrf_token"]

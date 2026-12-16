@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from .api import admin, auth_routes, detections, montages, reports, studies
+from .api import admin, auth_routes, detections, mfa_routes, montages, reports, studies
 from .config import get_settings
 from .locations import load_locations
 from .scanner import Scanner
@@ -81,6 +81,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
         return response
 
     app.include_router(auth_routes.router)
+    app.include_router(mfa_routes.router)
     app.include_router(studies.router)
     app.include_router(admin.router)
     app.include_router(montages.router)

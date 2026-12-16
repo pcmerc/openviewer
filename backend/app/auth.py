@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from .config import Settings, get_settings
 from .db import get_db
 from .locations import Location
+from .mfa import token_proves_mfa
 from .models import KnownUser, UserSession
 
 ROLE_ADMIN, ROLE_DEV, ROLE_USER = "admin", "dev", "user"
@@ -206,7 +207,12 @@ class Principal:
     session_hash: str = ""
     ip: str = ""
     auth_method: str = ""
+    mfa: str = ""  # "" while the session still needs its second factor
     extra: dict = field(default_factory=dict)
+
+    @property
+    def mfa_pending(self) -> bool:
+        return not self.via_bearer and not self.mfa
 
     @property
     def display(self) -> str:
@@ -236,9 +242,15 @@ def client_ip(request: Request) -> str:
 # ------------------------------------------------------------------ sessions
 
 
+def proves_mfa(claims: dict, settings: Settings) -> bool:
+    return token_proves_mfa(claims, settings.mfa_amr_values, settings.mfa_acr_values)
+
+
 def create_session(
-    db: Session, settings: Settings, sub: str, username: str, email: str, groups: list[str], auth_method: str = "cognito"
+    db: Session, settings: Settings, sub: str, username: str, email: str, groups: list[str], auth_method: str = "cognito",
+    mfa: str = "",
 ) -> tuple[str, UserSession]:
+    """A new browser session. Without ``mfa`` it can only complete the second factor."""
     token = secrets.token_urlsafe(32)
     now = utcnow()
     sess = UserSession(
@@ -252,6 +264,7 @@ def create_session(
         last_seen=now,
         expires_at=now + timedelta(hours=settings.session_absolute_timeout_hours),
         auth_method=auth_method,
+        mfa=mfa,
     )
     db.add(sess)
     # Remember who signed in (and with which groups) so studies can be assigned to them.
@@ -266,6 +279,20 @@ def create_session(
     return token, sess
 
 
+def upgrade_session(db: Session, sess: UserSession, mfa: str) -> str:
+    """Mark the second factor done and issue a new session id (no session fixation)."""
+    token = secrets.token_urlsafe(32)
+    fresh = UserSession(
+        id_hash=sha256_hex(token), csrf_token=secrets.token_urlsafe(32), sub=sess.sub, username=sess.username,
+        email=sess.email, groups=list(sess.groups or []), created_at=sess.created_at, last_seen=utcnow(),
+        expires_at=sess.expires_at, auth_method=sess.auth_method, mfa=mfa,
+    )
+    db.delete(sess)
+    db.add(fresh)
+    db.commit()
+    return token
+
+
 def _principal_from_session(sess: UserSession, settings: Settings, ip: str) -> Principal:
     return Principal(
         sub=sess.sub,
@@ -277,6 +304,7 @@ def _principal_from_session(sess: UserSession, settings: Settings, ip: str) -> P
         session_hash=sess.id_hash,
         ip=ip,
         auth_method=sess.auth_method,
+        mfa=sess.mfa or "",
     )
 
 
@@ -305,9 +333,16 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
                 raise TokenError("unknown issuer")
         except TokenError:
             raise HTTPException(401, "invalid token") from None
+        roles = roles_for(groups, settings)
+        if not proves_mfa(claims, settings):
+            # Without proof of a multi-factor sign-in a token keeps only the dev
+            # role (system status, no patient data).
+            roles &= {ROLE_DEV}
+            if not roles:
+                raise HTTPException(401, "token does not show a multi-factor sign-in")
         return Principal(
             sub=claims["sub"], username=username, email=email, groups=groups,
-            roles=roles_for(groups, settings), via_bearer=True, ip=ip, auth_method=method,
+            roles=roles, via_bearer=True, ip=ip, auth_method=method, mfa="idp" if proves_mfa(claims, settings) else "none",
         )
     token = request.cookies.get(session_cookie_name(settings))
     if not token or len(token) > 200:
@@ -317,7 +352,9 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
         return None
     now = utcnow()
     idle = timedelta(minutes=settings.session_idle_timeout_minutes)
-    if aware(sess.expires_at) <= now or aware(sess.last_seen) + idle <= now:
+    pending_for = timedelta(minutes=settings.mfa_pending_minutes)
+    if (aware(sess.expires_at) <= now or aware(sess.last_seen) + idle <= now
+            or (not sess.mfa and aware(sess.created_at) + pending_for <= now)):
         db.delete(sess)
         db.commit()
         return None
@@ -328,7 +365,8 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
     return _principal_from_session(sess, settings, ip)
 
 
-def current_principal(request: Request, principal: Principal | None = Depends(optional_principal)) -> Principal:
+def session_principal(request: Request, principal: Principal | None = Depends(optional_principal)) -> Principal:
+    """Signed in, possibly still waiting for the second factor. Only for /api/me and the MFA steps."""
     if principal is None:
         raise HTTPException(401, "authentication required")
     if request.method not in SAFE_METHODS and not principal.via_bearer:
@@ -337,6 +375,12 @@ def current_principal(request: Request, principal: Principal | None = Depends(op
             raise HTTPException(403, "CSRF token missing or invalid")
     if not principal.roles:
         raise HTTPException(403, "no application role assigned")
+    return principal
+
+
+def current_principal(principal: Principal = Depends(session_principal)) -> Principal:
+    if principal.mfa_pending:
+        raise HTTPException(403, "mfa_required")
     return principal
 
 

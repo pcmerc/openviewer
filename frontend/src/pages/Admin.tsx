@@ -1,12 +1,12 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminStatus, type AuditEvent, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
+import { api, type AdminStatus, type AdminUser, type AuditEvent, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
 import { categoryColor, useToast } from "../components/ui";
 import { relTime } from "../time";
 
 export default function Admin() {
   const isAdmin = true;
-  const [tab, setTab] = useState<"status" | "categories" | "templates" | "audit">("status");
+  const [tab, setTab] = useState<"status" | "users" | "categories" | "templates" | "audit">("status");
   return (
     <div className="page">
       <div className="page-inner" style={{ maxWidth: 1200 }}>
@@ -15,6 +15,11 @@ export default function Admin() {
           <button className={tab === "status" ? "on" : ""} onClick={() => setTab("status")}>
             Locations & scanner
           </button>
+          {isAdmin && (
+            <button className={tab === "users" ? "on" : ""} onClick={() => setTab("users")}>
+              Users
+            </button>
+          )}
           {isAdmin && (
             <button className={tab === "categories" ? "on" : ""} onClick={() => setTab("categories")}>
               Comment categories
@@ -31,7 +36,7 @@ export default function Admin() {
             </button>
           )}
         </div>
-        {tab === "status" ? <Status isAdmin={isAdmin} /> : tab === "categories" ? <Categories /> : tab === "templates" ? <Templates /> : <Audit />}
+        {tab === "status" ? <Status isAdmin={isAdmin} /> : tab === "users" ? <Users /> : tab === "categories" ? <Categories /> : tab === "templates" ? <Templates /> : <Audit />}
       </div>
     </div>
   );
@@ -250,13 +255,77 @@ function Categories() {
 
 const AUDIT_ACTIONS = [
   "auth.login", "auth.logout",
+  "auth.mfa_setup", "auth.mfa_enroll", "auth.mfa_verify", "auth.mfa_failed", "auth.mfa_recovery_codes",
   "study.list", "study.open", "study.view_data", "study.view_trends", "study.analysis", "study.access_denied",
   "study.review", "study.assign", "study.report", "study.export", "study.snapshot", "study.detect", "study.detection_review",
   "annotation.create", "annotation.update", "annotation.delete", "annotation.sync",
   "report.view", "report.create", "report.update", "report.sign", "report.addendum", "report.discard",
   "montage.create", "montage.update", "montage.delete",
   "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
+  "admin.users_view", "admin.mfa_reset",
 ];
+
+function Users() {
+  const [items, setItems] = useState<AdminUser[] | null>(null);
+  const [err, setErr] = useState("");
+  const toast = useToast();
+  const load = useCallback(() => api.adminUsers().then((r) => setItems(r.items), (e: Error) => setErr(e.message)), []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const reset = async (u: AdminUser) => {
+    if (!confirm(`Reset the authenticator of ${u.name}? They are signed out everywhere and set up a new authenticator at their next sign-in. Only do this after confirming who is asking.`)) return;
+    try {
+      await api.adminMfaReset(u.id);
+      toast(`Authenticator reset for ${u.name}`);
+      load();
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    }
+  };
+  if (!items) return err ? <div className="error-banner">{err}</div> : null;
+  return (
+    <div className="card">
+      <div style={{ padding: "14px 16px 0" }}>
+        <b>People who have signed in</b>
+        <div className="faint" style={{ fontSize: 13 }}>
+          Two-factor authentication is required for everyone. People whose organization sign-in already confirms it don't need an OpenViewer authenticator.
+        </div>
+      </div>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Last sign-in</th>
+            <th>OpenViewer authenticator</th>
+            <th>Recovery codes</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((u) => (
+            <tr key={u.id}>
+              <td>{u.name}{u.me && <span className="faint"> (you)</span>}<div className="faint mono" style={{ fontSize: 11 }}>{u.id}</div></td>
+              <td>{u.last_sign_in ? relTime(u.last_sign_in) : "—"}</td>
+              <td>
+                {u.authenticator === "enabled" ? <span className="badge ok">Set up</span> : u.authenticator === "pending" ? <span className="badge warn">Set-up not finished</span> : <span className="faint">None</span>}
+                {u.locked && <span className="badge err" style={{ marginLeft: 6 }}>Locked</span>}
+              </td>
+              <td className="tnum">{u.authenticator === "enabled" ? u.recovery_left : "—"}</td>
+              <td style={{ textAlign: "right" }}>
+                {u.authenticator && (
+                  <button className="btn sm" disabled={u.me} title={u.me ? "Ask another administrator to reset your own authenticator" : "Remove this authenticator and sign the person out"} onClick={() => reset(u)}>
+                    Reset
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 const EMPTY_SECTIONS: ReportSections = { history: "", technique: "", findings: "", impression: "", correlation: "" };
 

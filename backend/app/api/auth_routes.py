@@ -22,12 +22,13 @@ from ..auth import (
     aware,
     client_ip,
     create_session,
-    current_principal,
     custom_identity,
     extract_groups,
     optional_principal,
     pkce_challenge,
+    proves_mfa,
     roles_for,
+    session_principal,
     session_cookie_name,
     sha256_hex,
     state_cookie_name,
@@ -37,7 +38,7 @@ from ..auth import (
 )
 from ..config import get_settings
 from ..db import get_db
-from ..models import ConsumedToken, LoginRequest, UserSession
+from ..models import ConsumedToken, LoginRequest, UserMfa, UserSession
 
 router = APIRouter()
 
@@ -178,8 +179,9 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "",
         resp = RedirectResponse("/?login_error=no_role", status_code=302)
         resp.delete_cookie(state_cookie_name(s), path="/")
         return resp
-    token, _ = create_session(db, s, claims["sub"], username, email, groups)
-    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip)
+    mfa = "idp" if proves_mfa(claims, s) else ""
+    token, _ = create_session(db, s, claims["sub"], username, email, groups, mfa=mfa)
+    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"mfa": mfa or "pending"})
     resp = RedirectResponse(req.return_to, status_code=302)
     resp.delete_cookie(state_cookie_name(s), path="/")
     _set_session_cookie(resp, token)
@@ -263,8 +265,9 @@ def jwt_exchange(body: JwtExchange, request: Request, db: Session = Depends(get_
     username, email, groups = custom_identity(claims, s)
     if not roles_for(groups, s):
         return fail("no_role", 403, sub=claims["sub"], detail="no_role")
-    token, _ = create_session(db, s, claims["sub"], username, email, groups, auth_method="jwt")
-    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"method": "jwt"})
+    mfa = "idp" if proves_mfa(claims, s) else ""
+    token, _ = create_session(db, s, claims["sub"], username, email, groups, auth_method="jwt", mfa=mfa)
+    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"method": "jwt", "mfa": mfa or "pending"})
     resp = JSONResponse({"return_to": req.return_to})
     resp.delete_cookie(state_cookie_name(s), path="/")
     _set_session_cookie(resp, token)
@@ -283,7 +286,8 @@ def dev_login(body: DevLogin, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(404)
     sub = f"dev:{body.username}"
     token, _ = create_session(db, s, sub, body.username, "", sorted(set(body.groups)), auth_method="dev")
-    audit.record(sub, "auth.login", actor_name=body.username, ip=client_ip(request), detail={"mode": "dev"})
+    # Development sign-in proves nothing: it always continues with OpenViewer's authenticator code.
+    audit.record(sub, "auth.login", actor_name=body.username, ip=client_ip(request), detail={"mode": "dev", "mfa": "pending"})
     resp = Response(status_code=204)
     _set_session_cookie(resp, token)
     return resp
@@ -314,7 +318,9 @@ def logout(request: Request, p: Principal | None = Depends(optional_principal), 
 
 
 @router.get("/api/me")
-def me(p: Principal = Depends(current_principal)):
+def me(p: Principal = Depends(session_principal), db: Session = Depends(get_db)):
+    """Who is signed in. ``mfa.required`` means only the second-factor step is open yet."""
+    row = None if p.via_bearer else db.get(UserMfa, p.sub)
     return {
         "sub": p.sub,
         "name": p.display,
@@ -323,4 +329,10 @@ def me(p: Principal = Depends(current_principal)):
         "groups": p.groups,
         "csrf_token": p.csrf_token,
         "idle_timeout_minutes": get_settings().session_idle_timeout_minutes,
+        "mfa": {
+            "required": p.mfa_pending,
+            "method": p.mfa or None,  # idp | totp | recovery | none (bearer without proof)
+            "enrolled": bool(row and row.enabled),
+            "recovery_left": len(row.recovery_hashes or []) if row and row.enabled else 0,
+        },
     }

@@ -1,10 +1,11 @@
 import { Activity, LayoutList, LogOut, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, onUnauthorized, setCsrfToken, type Me } from "./api";
+import { api, ApiError, onMfaRequired, onUnauthorized, setCsrfToken, type Me } from "./api";
 import { initials, ToastProvider } from "./components/ui";
 import Admin from "./pages/Admin";
 import Report from "./pages/Report";
 import Login from "./pages/Login";
+import Mfa from "./pages/Mfa";
 import Review from "./pages/Review";
 import Settings from "./pages/Settings";
 import Studies from "./pages/Studies";
@@ -79,6 +80,9 @@ export default function App() {
     [],
   );
 
+  // A request refused for want of the second factor: show the code step.
+  useEffect(() => onMfaRequired(() => refresh()), [refresh]);
+
   const logout = useCallback(async () => {
     try {
       const r = await api.logout();
@@ -96,6 +100,8 @@ export default function App() {
       <div className="app">
         {me === null ? (
           <Login onLoggedIn={refresh} expired={expired} />
+        ) : me.mfa.required ? (
+          <Mfa me={me} onDone={refresh} onLogout={logout} />
         ) : (
           <Shell me={me} onLogout={logout} />
         )}
