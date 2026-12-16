@@ -28,6 +28,7 @@ export interface StudySummary {
   last_growth_at: string | null;
   stage: "in_progress" | "complete" | null; // from the folder the study is in
   review: { state: ReviewState; by: string | null; at: string | null };
+  assigned: { id: string; name: string; by: string | null; at: string | null } | null;
 }
 
 export type ReviewState = "new" | "in_review" | "reviewed";
@@ -38,6 +39,7 @@ export interface StudyFilters {
   stage: "" | "in_progress" | "complete";
   review: "" | "needs_review" | "in_review" | "reviewed";
   sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+  assigned: "" | "me" | "unassigned";
 }
 
 export interface StudyCounts {
@@ -46,6 +48,8 @@ export interface StudyCounts {
   needs_review: number;
   in_review: number;
   reviewed: number;
+  mine: number;
+  unassigned: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -221,6 +225,8 @@ export const api = {
   /** URL of an EDF+ export; a plain link, so the browser streams the download. */
   exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>
     `/api/studies/${encodeURIComponent(id)}/export.edf?${qs({ start: o.start.toFixed(3), duration: o.duration.toFixed(3), anonymize: o.anonymize, comments: o.comments })}`,
+  readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
+  assign: (id: string, reader: string | null) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/assign`, { reader }),
   setReview: (id: string, state: ReviewState) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/review`, { state }),
   study: (id: string) => request<StudyDetail>("GET", `/api/studies/${encodeURIComponent(id)}`),
   trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),

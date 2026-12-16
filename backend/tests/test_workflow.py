@@ -81,3 +81,44 @@ def test_review_state(client):
     dev_login(client, "root", ["ov-admin", "eeg-icu"])
     events = client.get("/api/admin/audit", params={"action": "study.review"}).json()["items"]
     assert [e["detail"]["after"] for e in events] == ["new", "reviewed", "in_review"]
+
+
+def test_assignment_and_queue(client):
+    # Readers become known when they sign in; only those who can see the location are offered.
+    dev_login(client, "bob")
+    dev_login(client, "eve", ["ov-user", "eeg-emu"])  # cannot see icu
+    dev_login(client, "dev", ["ov-dev", "eeg-icu"])  # not a reader
+    csrf = dev_login(client, "alice")
+    h = {"X-CSRF-Token": csrf}
+    st = next(s for s in client.get("/api/studies").json()["items"] if s["location"]["id"] == "icu")
+    assert st["assigned"] is None
+    readers = client.get(f"/api/studies/{st['id']}/readers").json()["items"]
+    assert [r["name"] for r in readers] == ["alice", "bob"] and [r["me"] for r in readers] == [True, False]
+    bob = readers[1]["id"]
+    eve = client.get("/api/me").json()["sub"].replace("alice", "eve")
+
+    url = f"/api/studies/{st['id']}/assign"
+    assert client.put(url, json={"reader": eve}, headers=h).status_code == 422
+    assert client.put(url, json={"reader": "nobody"}, headers=h).status_code == 422
+    r = client.put(url, json={"reader": bob}, headers=h).json()
+    assert r["assigned"]["name"] == "bob" and r["assigned"]["by"] == "alice" and r["assigned"]["at"]
+
+    assert client.get("/api/studies", params={"assigned": "me"}).json()["total"] == 0
+    assert client.get("/api/studies").json()["counts"]["mine"] == 0
+    dev_login(client, "bob")
+    r = client.get("/api/studies", params={"assigned": "me"}).json()
+    assert [s["id"] for s in r["items"]] == [st["id"]] and r["counts"]["mine"] == 1
+    assert st["id"] not in {s["id"] for s in client.get("/api/studies", params={"assigned": "unassigned"}).json()["items"]}
+
+    # Unassign; non-readers and people without access cannot assign.
+    csrf_b = client.get("/api/me").json()["csrf_token"]
+    assert client.put(url, json={"reader": None}, headers={"X-CSRF-Token": csrf_b}).json()["assigned"] is None
+    csrf_d = dev_login(client, "dev", ["ov-dev", "eeg-icu"])
+    assert client.put(url, json={"reader": bob}, headers={"X-CSRF-Token": csrf_d}).status_code == 403
+    assert client.get(f"/api/studies/{st['id']}/readers").status_code == 403
+    csrf_e = dev_login(client, "eve", ["ov-user", "eeg-emu"])
+    assert client.put(url, json={"reader": bob}, headers={"X-CSRF-Token": csrf_e}).status_code == 404
+
+    dev_login(client, "root", ["ov-admin", "eeg-icu"])
+    events = client.get("/api/admin/audit", params={"action": "study.assign"}).json()["items"]
+    assert [(e["detail"]["before"], e["detail"]["after"]) for e in events] == [("bob", None), (None, "bob")]

@@ -1,6 +1,6 @@
 import {
-  ArrowLeft, BarChart3, Blocks, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, EyeOff, FileText, Keyboard, MessageSquare,
-  Pause, Play, Rows3, StepBack, StepForward, Users,
+  ArrowLeft, BarChart3, Blocks, Bookmark, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, EyeOff, FileText, Keyboard, Link2,
+  MessageSquare, Pause, Play, Rows3, StepBack, StepForward, Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
@@ -11,9 +11,10 @@ import EegCanvas, { type EegView } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
+import ViewsPanel from "../components/ViewsPanel";
 import { Ctl, initials, maskName, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
-import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs } from "../prefs";
+import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { fmtTime, parseTimeInput } from "../time";
 
@@ -35,6 +36,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [goto, setGoto] = useState<string | null>(null);
   const [editMontage, setEditMontage] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [showViews, setShowViews] = useState(false);
   const [montageRev, setMontageRev] = useState(0);
   const toast = useToast();
   const setReview = (state: ReviewState) =>
@@ -174,6 +176,27 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     [annotations, seek, tb],
   );
 
+  const applyView = useCallback(
+    (v: ViewPreset) => {
+      const ok = !!study?.montages.some((m) => m.id === v.montage);
+      setPrefs({ ...(ok ? { montage: v.montage } : {}), timebase: v.timebase, sensitivity: v.sensitivity, lff: v.lff, hff: v.hff, notch: v.notch });
+      toast(ok ? `View: ${v.name}` : `View: ${v.name} (montage not available for this study)`);
+    },
+    [study, setPrefs, toast],
+  );
+
+  // A link to this study at the comment cursor, or else at the current page.
+  const copyLink = useCallback(async () => {
+    const at = cursor ?? viewRef.current.t;
+    const url = `${location.origin}/review/${id}?t=${Math.max(0, at).toFixed(1)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(`Link copied: ${study ? fmtTime(study, at, prefs.timeFormat) : ""}. Only people with access to this study can open it.`);
+    } catch {
+      window.prompt("Copy this link", url);
+    }
+  }, [cursor, id, study, prefs.timeFormat, toast]);
+
   // ----- keyboard
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -194,12 +217,14 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         gotoComment(e.key.toLowerCase() === "n" ? 1 : -1);
       } else if (e.key.toLowerCase() === "g") {
         setGoto("");
+      } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && prefs.viewPresets[Number(e.key) - 1]) {
+        applyView(prefs.viewPresets[Number(e.key) - 1]);
       } else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, setPrefs, gotoComment]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, setPrefs, gotoComment, applyView]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -297,6 +322,9 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             <span className="faint">{prefs.timeFormat === "clock" ? "clock time" : "elapsed"}</span>
           </form>
         )}
+        <button className="btn icon" title="Copy a link to this time (the comment cursor, or else this page)" aria-label="Copy link to this time" onClick={copyLink}>
+          <Link2 size={17} />
+        </button>
         <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
           <FileText size={17} />
         </button>
@@ -327,6 +355,21 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         </div>
         <Ctl label="Speed" value={prefs.playbackSpeed} options={SPEEDS} onChange={(v) => setPrefs({ playbackSpeed: v })} format={(v) => `${v}×`} />
         <div className="sep" />
+        <div className="anchor">
+          <button className={`btn sm ${showViews ? "active" : ""}`} title="Saved views (keys 1–9)" onClick={() => setShowViews((x) => !x)}>
+            <Bookmark size={14} /> Views
+          </button>
+          {showViews && (
+            <ViewsPanel
+              views={prefs.viewPresets}
+              current={{ montage, timebase: tb, sensitivity: prefs.sensitivity, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch }}
+              montageName={(mid) => montages.find((m) => m.id === mid)?.name ?? null}
+              onApply={applyView}
+              onChange={(v) => setPrefs({ viewPresets: v })}
+              onClose={() => setShowViews(false)}
+            />
+          )}
+        </div>
         <Ctl
           label="Montage"
           value={montage}
@@ -376,7 +419,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           className="btn ghost icon"
           tabIndex={0}
           aria-label="Keyboard shortcuts"
-          title={"Keyboard shortcuts\n← / →  or  PgUp / PgDn  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment\nG  go to time\nDrag on a channel  measure time, frequency and amplitude\nEsc  clear measurement"}
+          title={"Keyboard shortcuts\n← / →  or  PgUp / PgDn  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment\nG  go to time\n1–9  saved views\nDrag on a channel  measure time, frequency and amplitude\nEsc  clear measurement"}
         >
           <Keyboard size={16} />
         </span>

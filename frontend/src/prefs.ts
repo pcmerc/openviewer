@@ -8,6 +8,17 @@ export interface ChannelLayout {
   sens: Record<string, number>;
 }
 
+/** A named set of display settings, applied with one click (or keys 1–9). */
+export interface ViewPreset {
+  name: string;
+  montage: string;
+  timebase: number;
+  sensitivity: number;
+  lff: number | null;
+  hff: number | null;
+  notch: number | null;
+}
+
 export interface Prefs {
   theme: "dark" | "light" | "system";
   montage: string;
@@ -25,6 +36,7 @@ export interface Prefs {
   commentSort: "asc" | "desc";
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
   studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+  viewPresets: ViewPreset[];
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -44,6 +56,7 @@ export const DEFAULT_PREFS: Prefs = {
   commentSort: "asc",
   channelLayouts: {},
   studySort: "recent",
+  viewPresets: [],
 };
 
 const KEY = "ov.prefs.v1";

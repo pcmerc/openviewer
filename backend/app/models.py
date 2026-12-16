@@ -65,6 +65,12 @@ class Study(Base):
     review_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
     review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # The reader the study is assigned to (empty when unassigned).
+    assigned_sub: Mapped[str] = mapped_column(String(200), default="", server_default="", index=True)
+    assigned_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    assigned_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
     last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -133,6 +139,22 @@ class CommentCategory(Base):
 
     name: Mapped[str] = mapped_column(String(40), primary_key=True)
     position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class KnownUser(Base):
+    """People who have signed in, so studies can be assigned to them.
+
+    Refreshed at every sign-in. ``groups`` is the last set the identity
+    provider sent; it decides who can be offered for a study (a reader who
+    cannot see the study's location is never listed for it).
+    """
+
+    __tablename__ = "known_users"
+
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    groups: Mapped[list] = mapped_column(JSON, default=list)
+    last_sign_in: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class AuditEvent(Base):

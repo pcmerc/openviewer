@@ -1,6 +1,6 @@
-import { ArrowRight, Brain, CheckCircle2, Clock, FileText, FolderOpen, MessageSquare, RefreshCw, Search } from "lucide-react";
+import { ArrowRight, Brain, CheckCircle2, Clock, FileText, FolderOpen, Inbox, MessageSquare, RefreshCw, Search, UserRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type Annotation, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
+import { api, type Annotation, type Me, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
 import { usePrefs } from "../prefs";
 import { navigate } from "../router";
@@ -36,8 +36,10 @@ export default function Studies() {
   const [loc, setLoc] = useState("");
   const [stage, setStage] = useState<StudyFilters["stage"]>("");
   const [review, setReview] = useState<StudyFilters["review"]>("");
+  const [assigned, setAssigned] = useState<StudyFilters["assigned"]>("");
   const sort = prefs.studySort;
-  const [canReview, setCanReview] = useState(false);
+  const [me, setMe] = useState<Me | null>(null);
+  const canReview = !!me && (me.roles.includes("user") || me.roles.includes("admin"));
   const [reloadKey, setReloadKey] = useState(0);
   const [data, setData] = useState<{ items: StudySummary[]; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> } | null>(null);
   const [err, setErr] = useState("");
@@ -50,7 +52,7 @@ export default function Studies() {
   }, [q]);
 
   useEffect(() => {
-    api.me().then((m) => setCanReview(m.roles.includes("user") || m.roles.includes("admin"))).catch(() => {});
+    api.me().then(setMe).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -58,7 +60,7 @@ export default function Studies() {
     const load = (background: boolean) => {
       setRefreshing(true);
       api
-        .studies({ q: debounced, location: loc, stage, review, sort }, background)
+        .studies({ q: debounced, location: loc, stage, review, sort, assigned }, background)
         .then((d) => {
           if (!alive) return;
           setData(d);
@@ -74,11 +76,11 @@ export default function Studies() {
       alive = false;
       clearInterval(iv);
     };
-  }, [debounced, loc, stage, review, sort, reloadKey]);
+  }, [debounced, loc, stage, review, sort, assigned, reloadKey]);
 
   const selected = data?.items.find((i) => i.id === sel) ?? null;
   const counts = data?.counts ?? {};
-  const filtered = !!(debounced || stage || review);
+  const filtered = !!(debounced || stage || review || assigned);
   // Show the change at once, then reload so counts and the review filter catch up.
   const replace = (s: StudySummary) => {
     setData((d) => d && { ...d, items: d.items.map((x) => (x.id === s.id ? s : x)) });
@@ -113,6 +115,17 @@ export default function Studies() {
               {data.locations.map((l) => (
                 <button key={l.id} className={`chip ${loc === l.id ? "on" : ""}`} onClick={() => setLoc(l.id)}>
                   {l.name}
+                </button>
+              ))}
+            </div>
+          )}
+          {canReview && (
+            <div className="chips">
+              {([["", "Everyone's studies", null], ["me", "My queue", "mine"], ["unassigned", "Unassigned", "unassigned"]] as const).map(([v, label, n]) => (
+                <button key={v} className={`chip ${assigned === v ? "on" : ""}`} onClick={() => setAssigned(v)}>
+                  {v === "me" && <Inbox size={13} />}
+                  {label}
+                  {n && counts[n] !== undefined ? <span className="chip-n" title={n === "mine" ? "Assigned to you and not yet reviewed" : "Not assigned and not yet reviewed"}>{counts[n]}</span> : null}
                 </button>
               ))}
             </div>
@@ -182,6 +195,11 @@ export default function Studies() {
                   <span className="tnum">{fmtDuration(s.duration_seconds)}</span>
                 )}
                 <ReviewBadge s={s} />
+                {s.assigned && (
+                  <span className={`assignee ${me && s.assigned.id === me.sub ? "me" : ""}`} title={`Assigned to ${s.assigned.name}`}>
+                    {initials(s.assigned.name)}
+                  </span>
+                )}
                 <span>
                   {s.stage ? `${STAGE_LABEL[s.stage]} · ` : ""}
                   {s.location.name}
@@ -192,7 +210,9 @@ export default function Studies() {
         </div>
       </section>
       <section className="detail-pane">
-        {selected ? <StudyDetailPane study={selected} canReview={canReview} onChange={replace} /> : <div className="empty">Select a study</div>}
+        {selected ? <StudyDetailPane study={selected} canReview={canReview} onChange={replace} /> : (
+          <div className="empty">{assigned === "me" && data?.items.length === 0 ? "Nothing is assigned to you." : "Select a study"}</div>
+        )}
       </section>
     </div>
   );
@@ -224,6 +244,70 @@ export function ReviewControl({ study, canReview, onChange }: { study: StudySumm
           {r.state === "new" && <button className="btn sm" disabled={busy} onClick={() => set("in_review")}>Start review</button>}
           {r.state !== "reviewed" && <button className="btn sm primary" disabled={busy} onClick={() => set("reviewed")}>Mark reviewed</button>}
           {r.state !== "new" && <button className="btn sm ghost" disabled={busy} onClick={() => set("new")}>Reopen</button>}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Who the study is assigned to, with a picker of readers who can see it. */
+export function AssignControl({ study, canReview, onChange }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void }) {
+  const toast = useToast();
+  const [readers, setReaders] = useState<{ id: string; name: string; me: boolean }[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setReaders(null), [study.id]);
+  const load = () => {
+    if (readers === null) api.readers(study.id).then((r) => setReaders(r.items)).catch(() => setReaders([]));
+  };
+  const assign = async (reader: string | null) => {
+    setBusy(true);
+    try {
+      onChange(await api.assign(study.id, reader));
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const a = study.assigned;
+  const mine = readers?.find((r) => r.me);
+  return (
+    <div className="review-control assign-control">
+      <span>
+        <UserRound size={14} />
+        {a ? <>Assigned to <b>{a.name}</b>{a.by && a.by !== a.name ? ` by ${a.by}` : ""}{a.at ? `, ${relTime(a.at)}` : ""}</> : "Not assigned"}
+      </span>
+      {canReview && (
+        <span style={{ display: "flex", gap: 6 }}>
+          <select
+            className="select sm"
+            aria-label="Assign to"
+            disabled={busy}
+            value={a?.id ?? ""}
+            onFocus={load}
+            onMouseDown={load}
+            onChange={(e) => assign(e.target.value || null)}
+          >
+            <option value="">{a ? "Unassign" : "Assign to…"}</option>
+            {a && !readers?.some((r) => r.id === a.id) && <option value={a.id}>{a.name}</option>}
+            {(readers ?? []).map((r) => (
+              <option key={r.id} value={r.id}>{r.name}{r.me ? " (me)" : ""}</option>
+            ))}
+          </select>
+          {!a && (
+            <button
+              className="btn sm"
+              disabled={busy}
+              onClick={async () => {
+                const list = readers ?? (await api.readers(study.id).then((r) => r.items).catch(() => []));
+                setReaders(list);
+                const self = mine ?? list.find((r) => r.me);
+                if (self) assign(self.id);
+              }}
+            >
+              Assign to me
+            </button>
+          )}
         </span>
       )}
     </div>
@@ -273,6 +357,7 @@ function StudyDetailPane({ study, canReview, onChange }: { study: StudySummary; 
       </div>
 
       {study.status === "ok" && <ReviewControl study={study} canReview={canReview} onChange={onChange} />}
+      {study.status === "ok" && <AssignControl study={study} canReview={canReview} onChange={onChange} />}
 
       {study.status === "error" && (
         <div className="error-banner">This study's files could not be read. An administrator can see the reason on the Admin page.</div>
