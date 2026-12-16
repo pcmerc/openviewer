@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from .api import admin, auth_routes, detections, montages, studies
+from .api import admin, auth_routes, detections, montages, reports, studies
 from .config import get_settings
 from .locations import load_locations
 from .scanner import Scanner
@@ -85,6 +85,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     app.include_router(admin.router)
     app.include_router(montages.router)
     app.include_router(detections.router)
+    app.include_router(reports.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

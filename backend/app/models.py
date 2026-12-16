@@ -71,6 +71,9 @@ class Study(Base):
     assigned_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # State of the interpretation report, kept here for the study list: "" (none) | draft | signed.
+    report_state: Mapped[str] = mapped_column(String(16), default="", server_default="")
+
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
     last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -189,6 +192,55 @@ class Detection(Base):
     reviewed_by_name: Mapped[str] = mapped_column(String(200), default="")
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # the comment a confirmation added
+
+
+class ReportTemplate(Base):
+    """Starting text for interpretation reports, managed by admins."""
+
+    __tablename__ = "report_templates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    sections: Mapped[dict] = mapped_column(JSON, default=dict)  # section key -> text
+
+
+class InterpretationReport(Base):
+    """The reader's interpretation of a study (one per study).
+
+    A draft is shared by everyone who can review the study and edited with
+    optimistic concurrency (``rev``). Signing locks it: later changes are
+    addenda, and ``signed_hash`` is the SHA-256 of the signed content.
+    """
+
+    __tablename__ = "interpretation_reports"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | signed
+    template_name: Mapped[str] = mapped_column(String(80), default="")
+    sections: Mapped[dict] = mapped_column(JSON, default=dict)
+    rev: Mapped[int] = mapped_column(Integer, default=1)
+    created_by_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by_name: Mapped[str] = mapped_column(String(200), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    signed_by_sub: Mapped[str] = mapped_column(String(200), default="")
+    signed_by_name: Mapped[str] = mapped_column(String(200), default="")
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    signed_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class ReportAddendum(Base):
+    """Text added to a signed report. Never edited or removed."""
+
+    __tablename__ = "report_addenda"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    author_sub: Mapped[str] = mapped_column(String(200), default="")
+    author_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AuditEvent(Base):

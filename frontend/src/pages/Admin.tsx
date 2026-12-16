@@ -1,12 +1,12 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminStatus, type AuditEvent, type ProblemStudy } from "../api";
+import { api, type AdminStatus, type AuditEvent, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
 import { categoryColor, useToast } from "../components/ui";
 import { relTime } from "../time";
 
 export default function Admin() {
   const isAdmin = true;
-  const [tab, setTab] = useState<"status" | "categories" | "audit">("status");
+  const [tab, setTab] = useState<"status" | "categories" | "templates" | "audit">("status");
   return (
     <div className="page">
       <div className="page-inner" style={{ maxWidth: 1200 }}>
@@ -21,12 +21,17 @@ export default function Admin() {
             </button>
           )}
           {isAdmin && (
+            <button className={tab === "templates" ? "on" : ""} onClick={() => setTab("templates")}>
+              Report templates
+            </button>
+          )}
+          {isAdmin && (
             <button className={tab === "audit" ? "on" : ""} onClick={() => setTab("audit")}>
               Audit log
             </button>
           )}
         </div>
-        {tab === "status" ? <Status isAdmin={isAdmin} /> : tab === "categories" ? <Categories /> : <Audit />}
+        {tab === "status" ? <Status isAdmin={isAdmin} /> : tab === "categories" ? <Categories /> : tab === "templates" ? <Templates /> : <Audit />}
       </div>
     </div>
   );
@@ -243,6 +248,121 @@ function Categories() {
   );
 }
 
+const AUDIT_ACTIONS = [
+  "auth.login", "auth.logout",
+  "study.list", "study.open", "study.view_data", "study.view_trends", "study.analysis", "study.access_denied",
+  "study.review", "study.assign", "study.report", "study.export", "study.snapshot", "study.detect", "study.detection_review",
+  "annotation.create", "annotation.update", "annotation.delete", "annotation.sync",
+  "report.view", "report.create", "report.update", "report.sign", "report.addendum", "report.discard",
+  "montage.create", "montage.update", "montage.delete",
+  "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
+];
+
+const EMPTY_SECTIONS: ReportSections = { history: "", technique: "", findings: "", impression: "", correlation: "" };
+
+function Templates() {
+  const [data, setData] = useState<ReportTemplates | null>(null);
+  const [items, setItems] = useState<ReportTemplate[]>([]);
+  const [open, setOpen] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const toast = useToast();
+  useEffect(() => {
+    api.reportTemplates().then((r) => {
+      setData(r);
+      setItems(r.items);
+    }).catch((e) => setErr((e as Error).message));
+  }, []);
+  if (!data) return err ? <div className="error-banner">{err}</div> : null;
+  const names = items.map((t) => t.name.trim().toLowerCase());
+  const problem = items.some((t) => !t.name.trim())
+    ? "Every template needs a name."
+    : names.some((n, i) => names.indexOf(n) !== i)
+      ? "Each template name may appear only once."
+      : "";
+  const strip = (xs: ReportTemplate[]) => JSON.stringify(xs.map((t) => [t.name.trim(), t.sections]));
+  const dirty = strip(items) !== strip(data.items);
+  const edit = (i: number, patch: Partial<ReportTemplate>) => setItems((xs) => xs.map((t, k) => (k === i ? { ...t, ...patch } : t)));
+  const move = (i: number, d: number) =>
+    setItems((xs) => {
+      const j = i + d;
+      if (j < 0 || j >= xs.length) return xs;
+      const next = [...xs];
+      [next[i], next[j]] = [next[j], next[i]];
+      setOpen(j);
+      return next;
+    });
+  const save = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api.saveReportTemplates(items.map((t) => ({ ...t, name: t.name.trim() })));
+      setData(r);
+      setItems(r.items);
+      toast("Report templates saved");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const t = items[open];
+  return (
+    <div className="card tpl-editor">
+      <div>
+        <b>Interpretation report templates</b>
+        <div className="faint" style={{ fontSize: 13 }}>
+          Starting text a reader picks when starting a report. Changing a template doesn't change reports already started.
+          Don't put patient information in templates.
+        </div>
+      </div>
+      <div className="tpl-grid">
+        <div className="tpl-list">
+          {items.map((x, i) => (
+            <div key={i} className={`tpl-item ${i === open ? "on" : ""}`}>
+              <button className="tpl-name" onClick={() => setOpen(i)}>{x.name.trim() || <i className="faint">Untitled</i>}</button>
+              <button className="btn ghost icon sm" aria-label={`Move ${x.name} up`} disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp size={14} /></button>
+              <button className="btn ghost icon sm" aria-label={`Move ${x.name} down`} disabled={i === items.length - 1} onClick={() => move(i, 1)}><ArrowDown size={14} /></button>
+              <button className="btn ghost icon sm" aria-label={`Remove ${x.name}`} onClick={() => { setItems((xs) => xs.filter((_, k) => k !== i)); setOpen(0); }}><Trash2 size={14} /></button>
+            </div>
+          ))}
+          <button className="btn sm ghost" disabled={items.length >= 30} onClick={() => { setItems((xs) => [...xs, { name: "", sections: { ...EMPTY_SECTIONS } }]); setOpen(items.length); }}>
+            <Plus size={14} /> Add template
+          </button>
+        </div>
+        {t ? (
+          <div className="tpl-form">
+            <label className="tpl-field">
+              <span>Name</span>
+              <input className="input" maxLength={80} value={t.name} onChange={(e) => edit(open, { name: e.target.value })} />
+            </label>
+            {data.sections.map(({ key, label }) => (
+              <label key={key} className="tpl-field">
+                <span>{label}</span>
+                <textarea
+                  className="input rp-input"
+                  rows={key === "findings" ? 6 : 2}
+                  maxLength={8000}
+                  value={t.sections[key]}
+                  onChange={(e) => edit(open, { sections: { ...t.sections, [key]: e.target.value } })}
+                />
+              </label>
+            ))}
+          </div>
+        ) : (
+          <div className="empty">No templates. Readers start from a blank report.</div>
+        )}
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <span style={{ flex: 1 }} />
+        {dirty && <button className="btn sm" disabled={busy} onClick={() => { setItems(data.items); setOpen(0); }}>Discard</button>}
+        <button className="btn sm primary" disabled={busy || !dirty || !!problem} onClick={save}>Save</button>
+      </div>
+      {(problem || err) && <div className="error-banner">{problem || err}</div>}
+    </div>
+  );
+}
+
 function Audit() {
   const [items, setItems] = useState<AuditEvent[]>([]);
   const [action, setAction] = useState("");
@@ -260,7 +380,7 @@ function Audit() {
       <div style={{ display: "flex", gap: 10 }}>
         <select className="select" value={action} onChange={(e) => setAction(e.target.value)} aria-label="Filter by action">
           <option value="">All actions</option>
-          {["auth.login", "auth.logout", "study.list", "study.open", "study.view_data", "study.view_trends", "study.access_denied", "annotation.create", "annotation.update", "annotation.delete", "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "montage.create", "montage.update", "montage.delete"].map((a) => (
+          {AUDIT_ACTIONS.map((a) => (
             <option key={a}>{a}</option>
           ))}
         </select>

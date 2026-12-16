@@ -1,4 +1,4 @@
-import { ArrowRight, Brain, CheckCircle2, Clock, FileText, FolderOpen, Inbox, MessageSquare, RefreshCw, Search, UserRound } from "lucide-react";
+import { ArrowRight, Brain, CheckCircle2, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, MessageSquare, RefreshCw, Search, UserRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type Annotation, type Me, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
@@ -19,6 +19,18 @@ const SORTS: [StudyFilters["sort"], string][] = [
 ];
 
 export function ReviewBadge({ s }: { s: StudySummary }) {
+  if (s.report === "signed")
+    return (
+      <span className="badge ok" title="Report signed">
+        <FileCheck2 size={11} /> Signed
+      </span>
+    );
+  if (s.report === "draft")
+    return (
+      <span className="badge warn" title="Report started, not signed yet">
+        <FilePenLine size={11} /> Draft report
+      </span>
+    );
   if (s.review.state === "reviewed")
     return (
       <span className="badge ok" title={s.review.by ? `Reviewed by ${s.review.by}` : undefined}>
@@ -37,6 +49,7 @@ export default function Studies() {
   const [stage, setStage] = useState<StudyFilters["stage"]>("");
   const [review, setReview] = useState<StudyFilters["review"]>("");
   const [assigned, setAssigned] = useState<StudyFilters["assigned"]>("");
+  const [reportF, setReportF] = useState<NonNullable<StudyFilters["report"]>>("");
   const sort = prefs.studySort;
   const [me, setMe] = useState<Me | null>(null);
   const canReview = !!me && (me.roles.includes("user") || me.roles.includes("admin"));
@@ -60,7 +73,7 @@ export default function Studies() {
     const load = (background: boolean) => {
       setRefreshing(true);
       api
-        .studies({ q: debounced, location: loc, stage, review, sort, assigned }, background)
+        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF }, background)
         .then((d) => {
           if (!alive) return;
           setData(d);
@@ -76,11 +89,11 @@ export default function Studies() {
       alive = false;
       clearInterval(iv);
     };
-  }, [debounced, loc, stage, review, sort, assigned, reloadKey]);
+  }, [debounced, loc, stage, review, sort, assigned, reportF, reloadKey]);
 
   const selected = data?.items.find((i) => i.id === sel) ?? null;
   const counts = data?.counts ?? {};
-  const filtered = !!(debounced || stage || review || assigned);
+  const filtered = !!(debounced || stage || review || assigned || reportF);
   // Show the change at once, then reload so counts and the review filter catch up.
   const replace = (s: StudySummary) => {
     setData((d) => d && { ...d, items: d.items.map((x) => (x.id === s.id ? s : x)) });
@@ -137,6 +150,11 @@ export default function Studies() {
                 {v && counts[v] !== undefined ? <span className="chip-n">{counts[v]}</span> : null}
               </button>
             ))}
+            {(counts.report_draft || reportF === "draft") ? (
+              <button className={`chip ${reportF === "draft" ? "on" : ""}`} onClick={() => setReportF((f) => (f === "draft" ? "" : "draft"))} title="Studies with a report started but not signed">
+                Draft reports <span className="chip-n">{counts.report_draft ?? 0}</span>
+              </button>
+            ) : null}
           </div>
           <div className="chips" style={{ alignItems: "center" }}>
             {(counts.in_progress || counts.complete || stage) ? (

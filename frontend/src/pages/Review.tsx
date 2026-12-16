@@ -1,6 +1,6 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, X,
+  EyeOff, FilePenLine, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type Detection, type DetectionRun, type ReviewState, type StudyDetail, type Trends } from "../api";
@@ -8,6 +8,7 @@ import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
 import DetectionsPanel from "../components/DetectionsPanel";
 import ExportDialog from "../components/ExportDialog";
+import ReportPanel from "../components/ReportPanel";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView, type SnapshotFn } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
@@ -38,7 +39,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [cursor, setCursor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [showSide, setShowSide] = useState(true);
-  const [sideTab, setSideTab] = useState<"comments" | "candidates">("comments");
+  const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">("comments");
   const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
   const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
   const [analysis, setAnalysis] = useState(false);
@@ -402,6 +403,18 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         >
           <MessageSquare size={17} />
         </button>
+        <button
+          className={`btn icon ${showSide && sideTab === "report" ? "active" : ""}`}
+          title={study.report === "signed" ? "Report (signed)" : study.report === "draft" ? "Report (draft)" : "Write the report"}
+          aria-label="Toggle report"
+          onClick={() => {
+            setSideTab("report");
+            setShowSide((s) => !(s && sideTab === "report"));
+          }}
+        >
+          <FilePenLine size={17} />
+          {study.report === "draft" && <span className="icon-dot" />}
+        </button>
       </div>
 
       <div className="toolbar">
@@ -616,6 +629,17 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             onConfirmed={() => loadAnnotations(true)}
             onJump={(x) => jump(x)}
             timeFormat={prefs.timeFormat}
+          />
+        )}
+        {showSide && sideTab === "report" && (
+          <ReportPanel
+            study={study}
+            annotations={annotations}
+            timeFormat={prefs.timeFormat}
+            onSigned={() =>
+              api.study(id).then((s) => setStudy((cur) => (cur ? { ...cur, review: s.review, report: s.report } : cur)), () => {})
+            }
+            onStatus={(r) => setStudy((cur) => (cur && cur.report !== r ? { ...cur, report: r } : cur))}
           />
         )}
         {showSide && sideTab === "comments" && (

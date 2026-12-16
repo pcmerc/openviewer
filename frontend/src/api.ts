@@ -29,6 +29,7 @@ export interface StudySummary {
   stage: "in_progress" | "complete" | null; // from the folder the study is in
   review: { state: ReviewState; by: string | null; at: string | null };
   assigned: { id: string; name: string; by: string | null; at: string | null } | null;
+  report: "draft" | "signed" | null; // interpretation report state
 }
 
 export type ReviewState = "new" | "in_review" | "reviewed";
@@ -40,6 +41,7 @@ export interface StudyFilters {
   review: "" | "needs_review" | "in_review" | "reviewed";
   sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
   assigned: "" | "me" | "unassigned";
+  report?: "" | "none" | "draft" | "signed";
 }
 
 export interface StudyCounts {
@@ -50,6 +52,7 @@ export interface StudyCounts {
   reviewed: number;
   mine: number;
   unassigned: number;
+  report_draft: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -72,8 +75,43 @@ export interface StudyReport extends StudySummary {
   channels: string[];
   sample_times: [number, number][];
   annotations: Annotation[];
+  interpretation: Interpretation | null;
   generated_at: string;
   generated_by: string;
+}
+
+export type ReportSections = Record<"history" | "technique" | "findings" | "impression" | "correlation", string>;
+
+export interface Interpretation {
+  status: "draft" | "signed";
+  template: string | null;
+  sections: ReportSections;
+  rev: number;
+  created_by: string;
+  created_at: string | null;
+  updated_by: string;
+  updated_at: string | null;
+  signed_by: string | null;
+  signed_at: string | null;
+  hash: string | null;
+  integrity: "verified" | "mismatch" | null;
+  addenda: { id: string; text: string; author: string; created_at: string | null }[];
+}
+
+export interface InterpretationState {
+  report: Interpretation | null;
+  can_edit: boolean;
+}
+
+export interface ReportTemplate {
+  id?: string;
+  name: string;
+  sections: ReportSections;
+}
+
+export interface ReportTemplates {
+  sections: { key: keyof ReportSections; label: string }[];
+  items: ReportTemplate[];
 }
 
 export interface Annotation {
@@ -278,6 +316,19 @@ export const api = {
   runDetections: (id: string) => request<DetectionRun>("POST", `/api/studies/${encodeURIComponent(id)}/detections/run`),
   reviewDetection: (id: string, status: Detection["status"]) =>
     request<{ detection: Detection; annotation: Annotation | null; warning: string | null }>("PUT", `/api/detections/${encodeURIComponent(id)}`, { status }),
+  interpretation: (id: string, background = false) =>
+    request<InterpretationState>("GET", `/api/studies/${encodeURIComponent(id)}/interpretation`, undefined, { background }),
+  saveInterpretation: (id: string, b: { sections: ReportSections; template?: string; base_rev: number | null }) =>
+    request<InterpretationState>("PUT", `/api/studies/${encodeURIComponent(id)}/interpretation`, b),
+  discardInterpretation: (id: string, rev: number) =>
+    request<InterpretationState>("DELETE", `/api/studies/${encodeURIComponent(id)}/interpretation?${qs({ base_rev: rev })}`),
+  signInterpretation: (id: string, rev: number) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/sign`, { rev }),
+  addAddendum: (id: string, text: string) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/addenda`, { text }),
+  reportTemplates: () => request<ReportTemplates>("GET", "/api/report-templates"),
+  saveReportTemplates: (items: ReportTemplate[]) =>
+    request<ReportTemplates>("PUT", "/api/admin/report-templates", { items: items.map(({ name, sections }) => ({ name, sections })) }),
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),

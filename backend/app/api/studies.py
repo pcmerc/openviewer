@@ -28,7 +28,8 @@ from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
 from ..locations import Location
-from ..models import Annotation, KnownUser, Study, StudyPresence
+from ..models import Annotation, InterpretationReport, KnownUser, Study, StudyPresence
+from ..reporting import addenda_for, interpretation_out
 from ..writeback import WritebackError, display_text, write_annotations
 from .montages import current_categories, find_montage, montage_out, visible_montages
 
@@ -124,6 +125,7 @@ def study_summary(s: Study, loc: Location) -> dict:
             "by": s.assigned_by_name or None,
             "at": s.assigned_at.isoformat() if s.assigned_at else None,
         } if s.assigned_sub else None,
+        "report": s.report_state or None,  # None | draft | signed
     }
 
 
@@ -136,6 +138,7 @@ def list_studies(
     review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
     sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
     assigned: Literal["", "me", "unassigned"] = "",
+    report: Literal["", "none", "draft", "signed"] = "",
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -166,11 +169,14 @@ def list_studies(
         # My queue: assigned to me and not yet reviewed.
         "mine": sum(1 for s in rows if s.assigned_sub == p.sub and needs(s)),
         "unassigned": sum(1 for s in rows if not s.assigned_sub and needs(s)),
+        "report_draft": sum(1 for s in rows if s.report_state == "draft"),
     }
     if assigned == "me":
         rows = [s for s in rows if s.assigned_sub == p.sub]
     elif assigned == "unassigned":
         rows = [s for s in rows if not s.assigned_sub]
+    if report:
+        rows = [s for s in rows if (s.report_state or "none") == report]
     if stage:
         rows = [s for s in rows if stages[s.id] == stage]
     if review == "needs_review":
@@ -486,6 +492,7 @@ def study_report(study_id: str, request: Request, p: Principal = Depends(current
         "channels": [display_label(lbl) for lbl, _ in rec.channels],
         "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
         "annotations": [annotation_out(a, p) for a in _live_annotations(db, study.id)],
+        "interpretation": interpretation_out(db.get(InterpretationReport, study.id), addenda_for(db, study.id)),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "generated_by": p.display,
     }
