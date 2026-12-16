@@ -23,6 +23,7 @@ from ..eeg import (
     MONTAGES, available_montages, build_custom_montage, build_montage, compute_trends, display_label, is_eeg,
     montage_as_names, normalize_label, render_window,
 )
+from ..analysis import MAP_BANDS, MAX_SPECTRUM_SECONDS, scalp_map, spectrum
 from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
@@ -344,6 +345,54 @@ def _resolve_montage(db: Session, p: Principal, rec: Recording, montage: str):
     if m is None:
         raise HTTPException(422, "unknown montage")
     return build_custom_montage(rec, m.derivations, m.include_other)
+
+
+@router.get("/studies/{study_id}/spectrum")
+def get_spectrum(
+    study_id: str,
+    request: Request,
+    start: float = Query(..., ge=0),
+    duration: float = Query(..., ge=1, le=MAX_SPECTRUM_SECONDS),
+    montage: str = Query("double_banana", max_length=80),
+    notch: float | None = Query(None, gt=0, le=1000),
+    p: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+):
+    """Power spectrum of each channel over a stretch of the recording."""
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    try:
+        out = spectrum(rec, start, duration, _resolve_montage(db, p, rec, montage), notch)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit.record(p.sub, "study.analysis", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+    return out
+
+
+@router.get("/studies/{study_id}/map")
+def get_map(
+    study_id: str,
+    request: Request,
+    mode: Literal["voltage", "power"] = "voltage",
+    t: float = Query(0.0, ge=0),
+    start: float = Query(0.0, ge=0),
+    duration: float = Query(10.0, ge=1, le=MAX_SPECTRUM_SECONDS),
+    band: str = Query("alpha", pattern="^(" + "|".join(MAP_BANDS) + ")$"),
+    lff: float | None = Query(None, gt=0, le=100),
+    hff: float | None = Query(None, gt=0, le=1000),
+    notch: float | None = Query(None, gt=0, le=1000),
+    p: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+):
+    """Values per scalp electrode (common average reference) for a topographic map."""
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    try:
+        out = scalp_map(rec, mode, t, start, duration, band, lff, hff, notch)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit.record(p.sub, "study.analysis", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+    return out
 
 
 @router.get("/studies/{study_id}/montages/{montage_id}")

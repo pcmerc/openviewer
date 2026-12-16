@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Annotation, StudyDetail, WindowData } from "../api";
+import type { Annotation, Detection, StudyDetail, WindowData } from "../api";
 import { channelGroup, layoutRows, type ChannelGroup } from "../channels";
 import type { ChannelLayout } from "../prefs";
 import { fmtTime } from "../time";
@@ -32,12 +32,14 @@ interface Palette {
   axis: string;
   border: string;
   groups: Record<ChannelGroup, string>;
+  candidate: string; // automated candidates (status "warning" amber)
 }
 
 const PRINT: Palette = {
   bg: "#ffffff", trace: "#111111", grid: "#ececec", major: "#cfcfcf", label: "#333333", accent: "#1d4ed8",
   surface: "#ffffff", text: "#111111", axis: "#f5f5f5", border: "#cccccc",
   groups: { left: "#1d4ed8", right: "#c62828", mid: "#111111", other: "#2e7d32" },
+  candidate: "#b45309",
 };
 
 /** Options for a snapshot of what is on screen. */
@@ -61,6 +63,8 @@ interface Props {
   layout?: ChannelLayout;
   onLabels?: (labels: string[]) => void;
   snapRef?: React.RefObject<SnapshotFn | null>;
+  detections?: Detection[]; // open candidates, drawn as dashed markers
+  onMeasure?: (m: { tA: number; tB: number } | null) => void;
 }
 
 /** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
@@ -88,10 +92,11 @@ function screenPalette(): Palette {
     groups: dark
       ? { left: "#7fa6ff", right: "#ff8f8f", mid: css("--eeg-trace"), other: "#5fd6a0" }
       : { left: "#1d4ed8", right: "#c62828", mid: css("--eeg-trace"), other: "#2e7d32" },
+    candidate: dark ? "#fbb315" : "#b45309",
   };
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef }: Props) {
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -99,6 +104,10 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   // Geometry of the last draw, used to turn mouse positions into time, channel and µV.
   const geom = useRef<{ rows: { label: string; base: number; scale: number }[]; rowH: number; plotH: number }>({ rows: [], rowH: 0, plotH: 0 });
   const lastLabels = useRef("");
+
+  useEffect(() => {
+    onMeasure?.(measure ? { tA: Math.min(measure.tA, measure.tB), tB: Math.max(measure.tA, measure.tB) } : null);
+  }, [measure]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -290,6 +299,44 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.fillStyle = "#0b0f18";
       ctx.textAlign = "left";
       ctx.fillText(text, x + 7, 16.5);
+    }
+
+    // automated candidates: dashed, so they never read as a reader's finding
+    if (detections?.length) {
+      const cand = pal.candidate;
+      ctx.save();
+      ctx.font = `600 10.5px ${css("--font")}`;
+      ctx.setLineDash([3, 4]);
+      ctx.lineWidth = 1;
+      for (const d of detections) {
+        const end = d.onset + d.duration;
+        if (end < t0 || d.onset > t1) continue;
+        const xa = Math.max(GUTTER, xOf(d.onset)), xb = Math.min(w, xOf(end));
+        ctx.strokeStyle = cand;
+        if (d.kind === "seizure") {
+          ctx.fillStyle = cand + "14";
+          ctx.fillRect(xa, 0, Math.max(1, xb - xa), plotH);
+          ctx.strokeRect(Math.round(xa) + 0.5, 30.5, Math.max(1, xb - xa - 1), plotH - 31);
+        } else {
+          const x = Math.round(xOf(d.onset)) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(x, 30);
+          ctx.lineTo(x, plotH);
+          ctx.stroke();
+        }
+        if (d.onset >= t0) {
+          const text = d.kind === "spike" ? "Spike?" : "Seizure?";
+          const tw = ctx.measureText(text).width + 12;
+          const x = Math.round(xOf(d.onset)) + 0.5;
+          ctx.fillStyle = pal.bg;
+          ctx.fillRect(x, 31, tw, 16);
+          ctx.strokeRect(x, 31, tw, 16);
+          ctx.fillStyle = pal.text;
+          ctx.textAlign = "left";
+          ctx.fillText(text, x + 6, 39.5);
+        }
+      }
+      ctx.restore();
     }
 
     // cursor

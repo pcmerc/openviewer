@@ -157,6 +157,40 @@ class KnownUser(Base):
     last_sign_in: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class DetectionRun(Base):
+    """The latest automated candidate search on a study (one per study)."""
+
+    __tablename__ = "detection_runs"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | done | failed
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    seconds_analyzed: Mapped[float] = mapped_column(Float, default=0.0)
+    started_by_name: Mapped[str] = mapped_column(String(200), default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str] = mapped_column(String(200), default="")  # never contains PHI
+
+
+class Detection(Base):
+    """An automated spike or seizure candidate, for a reader to confirm or dismiss."""
+
+    __tablename__ = "detections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # spike | seizure
+    onset: Mapped[float] = mapped_column(Float)
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
+    channels: Mapped[list] = mapped_column(JSON, default=list)
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(16), default="candidate")  # candidate | confirmed | dismissed
+    reviewed_by_name: Mapped[str] = mapped_column(String(200), default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # the comment a confirmation added
+
+
 class AuditEvent(Base):
     """Append-only access log (HIPAA §164.312(b)). Never updated or deleted by the app."""
 

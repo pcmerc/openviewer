@@ -90,6 +90,48 @@ export interface Annotation {
   editable: boolean;
 }
 
+export interface Spectrum {
+  start: number;
+  duration: number;
+  freqs: number[];
+  bands: Record<string, [number, number]>;
+  channels: { label: string; psd: number[]; band_power: Record<string, number>; relative: Record<string, number>; peak_hz: number | null }[];
+}
+
+export interface ScalpMap {
+  mode: "voltage" | "power";
+  unit: string;
+  band: string | null;
+  t: number | null;
+  start: number | null;
+  duration: number | null;
+  electrodes: { name: string; label: string; value: number }[];
+}
+
+export interface DetectionRun {
+  status: "running" | "done" | "failed";
+  progress: number;
+  version: number;
+  seconds_analyzed: number;
+  started_by: string;
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+}
+
+export interface Detection {
+  id: string;
+  kind: "spike" | "seizure";
+  onset: number;
+  duration: number;
+  channels: string[];
+  score: number;
+  status: "candidate" | "confirmed" | "dismissed";
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  annotation_id: string | null;
+}
+
 /** One line of a montage, by channel name: minus null = as recorded, "AVG" = common average. */
 export interface DerivationDef {
   plus: string;
@@ -225,6 +267,17 @@ export const api = {
   /** URL of an EDF+ export; a plain link, so the browser streams the download. */
   exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>
     `/api/studies/${encodeURIComponent(id)}/export.edf?${qs({ start: o.start.toFixed(3), duration: o.duration.toFixed(3), anonymize: o.anonymize, comments: o.comments })}`,
+  spectrum: (id: string, p: { start: number; duration: number; montage: string; notch: number | null }) =>
+    request<Spectrum>("GET", `/api/studies/${encodeURIComponent(id)}/spectrum?${qs({ ...p, start: p.start.toFixed(3), duration: p.duration.toFixed(3) })}`),
+  scalpMap: (
+    id: string,
+    p: { mode: "voltage" | "power"; t?: number; start?: number; duration?: number; band?: string; lff: number | null; hff: number | null; notch: number | null },
+  ) => request<ScalpMap>("GET", `/api/studies/${encodeURIComponent(id)}/map?${qs(p)}`),
+  detections: (id: string, background = false) =>
+    request<{ run: DetectionRun | null; items: Detection[] }>("GET", `/api/studies/${encodeURIComponent(id)}/detections`, undefined, { background }),
+  runDetections: (id: string) => request<DetectionRun>("POST", `/api/studies/${encodeURIComponent(id)}/detections/run`),
+  reviewDetection: (id: string, status: Detection["status"]) =>
+    request<{ detection: Detection; annotation: Annotation | null; warning: string | null }>("PUT", `/api/detections/${encodeURIComponent(id)}`, { status }),
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),

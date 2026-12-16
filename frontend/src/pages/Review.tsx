@@ -1,10 +1,12 @@
 import {
-  ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, StepBack, StepForward, Users, X,
+  Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
+  EyeOff, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
+import { api, type Annotation, type Detection, type DetectionRun, type ReviewState, type StudyDetail, type Trends } from "../api";
+import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
+import DetectionsPanel from "../components/DetectionsPanel";
 import ExportDialog from "../components/ExportDialog";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView, type SnapshotFn } from "../components/EegCanvas";
@@ -36,6 +38,10 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [cursor, setCursor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [showSide, setShowSide] = useState(true);
+  const [sideTab, setSideTab] = useState<"comments" | "candidates">("comments");
+  const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
+  const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
+  const [analysis, setAnalysis] = useState(false);
   const [plotWidth, setPlotWidth] = useState(1200);
   const [drawTick, setDrawTick] = useState(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -51,6 +57,20 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const snapCompare = useRef<SnapshotFn | null>(null);
   const [montageRev, setMontageRev] = useState(0);
   const toast = useToast();
+  const loadDetections = useCallback(
+    (background = false) => api.detections(id, background).then(setDet).catch(() => {}),
+    [id],
+  );
+  useEffect(() => {
+    loadDetections();
+  }, [loadDetections]);
+  // While a search runs, follow its progress.
+  useEffect(() => {
+    if (det.run?.status !== "running") return;
+    const iv = setInterval(() => loadDetections(true), 2000);
+    return () => clearInterval(iv);
+  }, [det.run?.status, loadDetections]);
+  const openCandidates = useMemo(() => det.items.filter((d) => d.status === "candidate"), [det.items]);
   const setReview = (state: ReviewState) =>
     api
       .setReview(id, state)
@@ -230,6 +250,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
       else if (e.key === "ArrowDown") setPrefs({ sensitivity: SENSITIVITIES[Math.min(SENSITIVITIES.length - 1, SENSITIVITIES.indexOf(prefs.sensitivity) + 1)] });
       else if (e.key.toLowerCase() === "c") {
         setShowSide(true);
+        setSideTab("comments");
         setTimeout(() => composerRef.current?.focus(), 0);
       } else if (e.key.toLowerCase() === "n" || e.key.toLowerCase() === "p") {
         gotoComment(e.key.toLowerCase() === "n" ? 1 : -1);
@@ -343,6 +364,9 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         <button className="btn icon" title="Copy a link to this time (the comment cursor, or else this page)" aria-label="Copy link to this time" onClick={copyLink}>
           <Link2 size={17} />
         </button>
+        <button className="btn icon" title="Analysis: spectrum and scalp map of this page or a measured stretch" aria-label="Analysis" onClick={() => setAnalysis(true)}>
+          <Activity size={17} />
+        </button>
         <button className="btn icon" title="Snapshot of the EEG on screen, with scale bars" aria-label="Snapshot" onClick={() => setSnapshot(true)}>
           <Camera size={17} />
         </button>
@@ -355,7 +379,27 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         <button className={`btn icon ${prefs.showTrends ? "active" : ""}`} title="Trends" aria-label="Toggle trends" onClick={() => setPrefs({ showTrends: !prefs.showTrends })}>
           <BarChart3 size={17} />
         </button>
-        <button className={`btn icon ${showSide ? "active" : ""}`} title="Comments" aria-label="Toggle comments" onClick={() => setShowSide((s) => !s)}>
+        <button
+          className={`btn icon ${showSide && sideTab === "candidates" ? "active" : ""}`}
+          title="Automated spike and seizure candidates"
+          aria-label="Toggle candidates"
+          onClick={() => {
+            setSideTab("candidates");
+            setShowSide((s) => !(s && sideTab === "candidates"));
+          }}
+        >
+          <ScanSearch size={17} />
+          {openCandidates.length > 0 && <span className="icon-count">{openCandidates.length > 99 ? "99+" : openCandidates.length}</span>}
+        </button>
+        <button
+          className={`btn icon ${showSide && sideTab === "comments" ? "active" : ""}`}
+          title="Comments"
+          aria-label="Toggle comments"
+          onClick={() => {
+            setSideTab("comments");
+            setShowSide((s) => !(s && sideTab === "comments"));
+          }}
+        >
           <MessageSquare size={17} />
         </button>
       </div>
@@ -462,6 +506,19 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         </span>
       </div>
 
+      {analysis && (
+        <AnalysisDialog
+          study={study}
+          montage={montage}
+          page={{ start: t, duration: Math.min(tb, Math.max(1, duration - t)) }}
+          measured={measured ? { start: measured.tA, duration: measured.tB - measured.tA } : null}
+          cursor={cursor}
+          filters={{ lff: prefs.lff, hff: prefs.hff, notch: prefs.notch }}
+          timeFormat={prefs.timeFormat}
+          onClose={() => setAnalysis(false)}
+        />
+      )}
+
       {snapshot && (
         <SnapshotDialog
           study={study}
@@ -517,6 +574,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
                   drawTick={drawTick}
                   layout={prefs.channelLayouts[montage]}
                   snapRef={snapCompare}
+                  detections={openCandidates}
                 />
               </div>
             )}
@@ -542,12 +600,25 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
                 layout={prefs.channelLayouts[montage]}
                 onLabels={setLabels}
                 snapRef={snapMain}
+                detections={openCandidates}
+                onMeasure={setMeasured}
               />
             </div>
           </div>
           <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} />
         </div>
-        {showSide && (
+        {showSide && sideTab === "candidates" && (
+          <DetectionsPanel
+            study={study}
+            run={det.run}
+            items={det.items}
+            reload={() => loadDetections(true)}
+            onConfirmed={() => loadAnnotations(true)}
+            onJump={(x) => jump(x)}
+            timeFormat={prefs.timeFormat}
+          />
+        )}
+        {showSide && sideTab === "comments" && (
           <CommentsPanel
             study={study}
             annotations={annotations}
