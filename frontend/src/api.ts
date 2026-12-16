@@ -225,6 +225,8 @@ export const api = {
   /** URL of an EDF+ export; a plain link, so the browser streams the download. */
   exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>
     `/api/studies/${encodeURIComponent(id)}/export.edf?${qs({ start: o.start.toFixed(3), duration: o.duration.toFixed(3), anonymize: o.anonymize, comments: o.comments })}`,
+  snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
+    request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
   assign: (id: string, reader: string | null) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/assign`, { reader }),
   setReview: (id: string, state: ReviewState) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/review`, { state }),

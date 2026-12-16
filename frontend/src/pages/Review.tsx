@@ -1,14 +1,15 @@
 import {
-  ArrowLeft, BarChart3, Blocks, Bookmark, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, EyeOff, FileText, Keyboard, Link2,
-  MessageSquare, Pause, Play, Rows3, StepBack, StepForward, Users,
+  ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
+  EyeOff, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, StepBack, StepForward, Users, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
 import ChannelsPanel from "../components/ChannelsPanel";
 import ExportDialog from "../components/ExportDialog";
 import CommentsPanel from "../components/CommentsPanel";
-import EegCanvas, { type EegView } from "../components/EegCanvas";
+import EegCanvas, { type EegView, type SnapshotFn } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
+import SnapshotDialog from "../components/SnapshotDialog";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
 import ViewsPanel from "../components/ViewsPanel";
@@ -17,6 +18,13 @@ import { useChunks } from "../components/useChunks";
 import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { fmtTime, parseTimeInput } from "../time";
+
+/** "12 min after" / "3 s before" the pinned page. */
+function fmtGap(d: number): string {
+  const a = Math.abs(d);
+  const txt = a < 60 ? `${Math.round(a)} s` : a < 3600 ? `${Math.round(a / 60)} min` : `${(a / 3600).toFixed(1)} h`;
+  return a < 0.5 ? "same time as pinned" : `${txt} ${d > 0 ? "after" : "before"} pinned`;
+}
 
 export default function Review({ id, initialTime }: { id: string; initialTime?: number }) {
   const [prefs, setPrefs] = usePrefs();
@@ -37,6 +45,10 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [editMontage, setEditMontage] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [showViews, setShowViews] = useState(false);
+  const [compareT, setCompareT] = useState<number | null>(null); // split view: the pinned page's start
+  const [snapshot, setSnapshot] = useState(false);
+  const snapMain = useRef<SnapshotFn | null>(null);
+  const snapCompare = useRef<SnapshotFn | null>(null);
   const [montageRev, setMontageRev] = useState(0);
   const toast = useToast();
   const setReview = (state: ReviewState) =>
@@ -121,9 +133,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   }, [t, tb, get, version]);
 
   // ----- playback (rAF updates the canvas directly; React state at ~8 Hz)
-  const view: EegView = { t, timebase: tb, sensitivity: prefs.sensitivity, showGrid: prefs.showGrid, showCalibration: prefs.showCalibration, timeFormat: prefs.timeFormat };
+  const view: EegView = {
+    t, timebase: tb, sensitivity: prefs.sensitivity, showGrid: prefs.showGrid, showCalibration: prefs.showCalibration, timeFormat: prefs.timeFormat,
+    traceColors: prefs.traceColors,
+  };
   const viewRef = useRef<EegView>(view);
   viewRef.current = { ...view, t: playing ? viewRef.current.t : t };
+  const compareView: EegView = { ...view, t: compareT ?? 0 };
+  const compareRef = useRef<EegView>(compareView);
+  compareRef.current = compareView;
 
   useEffect(() => {
     if (!playing) return;
@@ -325,6 +343,9 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         <button className="btn icon" title="Copy a link to this time (the comment cursor, or else this page)" aria-label="Copy link to this time" onClick={copyLink}>
           <Link2 size={17} />
         </button>
+        <button className="btn icon" title="Snapshot of the EEG on screen, with scale bars" aria-label="Snapshot" onClick={() => setSnapshot(true)}>
+          <Camera size={17} />
+        </button>
         <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
           <FileText size={17} />
         </button>
@@ -408,6 +429,22 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             />
           )}
         </div>
+        <button
+          className={`btn icon sm ${compareT !== null ? "active" : ""}`}
+          title={compareT !== null ? "Close the split view" : "Split view: pin this page beside the EEG to compare with another time"}
+          aria-label="Split view"
+          onClick={() => setCompareT((c) => (c === null ? t : null))}
+        >
+          <Columns2 size={15} />
+        </button>
+        <button
+          className={`btn icon sm ${prefs.traceColors === "hemisphere" ? "active" : ""}`}
+          title={prefs.traceColors === "hemisphere" ? "Colours: left blue, right red, midline neutral, other green (click for one colour)" : "Colour channels by left / right / midline"}
+          aria-label="Colour channels by hemisphere"
+          onClick={() => setPrefs({ traceColors: prefs.traceColors === "hemisphere" ? "single" : "hemisphere" })}
+        >
+          <Palette size={15} />
+        </button>
         <Ctl label="Time" value={tb} options={TIMEBASES} onChange={(v) => { setPrefs({ timebase: v }); seek(t); }} format={(v) => `${v} s`} title="Seconds per page" />
         <Ctl label="Sens" value={prefs.sensitivity} options={SENSITIVITIES} onChange={(v) => setPrefs({ sensitivity: v })} format={(v) => `${v} µV/mm`} title="Sensitivity (↑/↓)" />
         <div className="sep" />
@@ -424,6 +461,17 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           <Keyboard size={16} />
         </span>
       </div>
+
+      {snapshot && (
+        <SnapshotDialog
+          study={study}
+          panes={compareT !== null ? [{ snap: snapCompare.current, t: compareT, title: "Pinned" }, { snap: snapMain.current, t, title: "Current" }] : [{ snap: snapMain.current, t }]}
+          montageName={montages.find((m) => m.id === montage)?.name ?? montage}
+          settings={{ timebase: tb, sensitivity: prefs.sensitivity, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch }}
+          timeFormat={prefs.timeFormat}
+          onClose={() => setSnapshot(false)}
+        />
+      )}
 
       {exporting && (
         <ExportDialog study={study} t={t} tb={tb} duration={duration} timeFormat={prefs.timeFormat} onClose={() => setExporting(false)} />
@@ -444,20 +492,59 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           {prefs.showTrends && (
             <TrendsPanel trends={trends} windowStart={t} windowLen={tb} annotations={annotations} onSeek={jump} />
           )}
-          <EegCanvas
-            study={study}
-            view={view}
-            viewRef={viewRef}
-            getChunk={get}
-            version={version}
-            annotations={annotations}
-            cursor={cursor}
-            onPick={setCursor}
-            onSize={setPlotWidth}
-            drawTick={drawTick}
-            layout={prefs.channelLayouts[montage]}
-            onLabels={setLabels}
-          />
+          <div className={`eeg-split ${compareT !== null ? "on" : ""}`}>
+            {compareT !== null && (
+              <div className="eeg-pane">
+                <div className="pane-strip">
+                  <b>Pinned</b>
+                  <span className="mono">{fmtTime(study, compareT, prefs.timeFormat)}</span>
+                  <span className="spacer" />
+                  <button className="btn ghost icon sm" title="Previous page" aria-label="Pinned: previous page" onClick={() => setCompareT((c) => Math.max(0, (c ?? 0) - tb))}><ChevronLeft size={14} /></button>
+                  <button className="btn ghost icon sm" title="Next page" aria-label="Pinned: next page" onClick={() => setCompareT((c) => Math.min(Math.max(0, duration - tb), (c ?? 0) + tb))}><ChevronRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Swap: pin the current page and go to the pinned one" aria-label="Swap pinned and current" onClick={() => { const c = compareT; setCompareT(t); seek(c); }}><ArrowLeftRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Close split view" aria-label="Close split view" onClick={() => setCompareT(null)}><X size={14} /></button>
+                </div>
+                <EegCanvas
+                  study={study}
+                  view={compareView}
+                  viewRef={compareRef}
+                  getChunk={get}
+                  version={version}
+                  annotations={annotations}
+                  cursor={cursor}
+                  onPick={setCursor}
+                  onSize={() => {}}
+                  drawTick={drawTick}
+                  layout={prefs.channelLayouts[montage]}
+                  snapRef={snapCompare}
+                />
+              </div>
+            )}
+            <div className="eeg-pane">
+              {compareT !== null && (
+                <div className="pane-strip">
+                  <b>Current</b>
+                  <span className="mono">{fmtTime(study, t, prefs.timeFormat)}</span>
+                  <span className="faint">{fmtGap(t - compareT)}</span>
+                </div>
+              )}
+              <EegCanvas
+                study={study}
+                view={view}
+                viewRef={viewRef}
+                getChunk={get}
+                version={version}
+                annotations={annotations}
+                cursor={cursor}
+                onPick={setCursor}
+                onSize={setPlotWidth}
+                drawTick={drawTick}
+                layout={prefs.channelLayouts[montage]}
+                onLabels={setLabels}
+                snapRef={snapMain}
+              />
+            </div>
+          </div>
           <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} />
         </div>
         {showSide && (

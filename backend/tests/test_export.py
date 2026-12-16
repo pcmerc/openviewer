@@ -86,3 +86,17 @@ def test_report(client):
     assert r["review"]["state"] == "new" and "Fp1" in r["channels"]
     dev_login(client, "root", ["ov-admin", "eeg-icu"])
     assert client.get("/api/admin/audit", params={"action": "study.report"}).json()["items"]
+
+
+def test_snapshot_is_audited(client):
+    csrf = dev_login(client)
+    st = first_study(client)
+    url = f"/api/studies/{st['id']}/snapshot"
+    assert client.post(url, json={"action": "print", "identified": True}).status_code == 403  # CSRF required
+    assert client.post(url, json={"action": "print", "identified": True}, headers={"X-CSRF-Token": csrf}).status_code == 204
+    assert client.post(url, json={"action": "share", "identified": True}, headers={"X-CSRF-Token": csrf}).status_code == 422
+    csrf_x = dev_login(client, "eve", ["ov-user", "eeg-emu"])
+    assert client.post(url, json={"action": "download", "identified": False}, headers={"X-CSRF-Token": csrf_x}).status_code == 404
+    dev_login(client, "root", ["ov-admin", "eeg-icu"])
+    events = client.get("/api/admin/audit", params={"action": "study.snapshot"}).json()["items"]
+    assert [e["detail"] for e in events] == [{"action": "print", "identified": True}]

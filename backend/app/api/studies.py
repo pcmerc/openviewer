@@ -406,6 +406,22 @@ def export_segment(
     })
 
 
+class SnapshotIn(BaseModel):
+    action: Literal["download", "print"]
+    identified: bool  # patient name and MRN drawn on the picture
+
+
+@router.post("/studies/{study_id}/snapshot", status_code=204)
+def record_snapshot(
+    study_id: str, body: SnapshotIn, request: Request,
+    p: Principal = Depends(current_principal), db: Session = Depends(get_db),
+):
+    """Snapshots are drawn in the browser; this records that one left the screen."""
+    study, _ = load_study(db, request, p, study_id)
+    audit.record(p.sub, "study.snapshot", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"action": body.action, "identified": body.identified})
+
+
 @router.get("/studies/{study_id}/report")
 def study_report(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     """Everything the printable study report shows, in one audited request."""

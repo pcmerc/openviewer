@@ -37,6 +37,7 @@ export interface Prefs {
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
   studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
   viewPresets: ViewPreset[];
+  traceColors: "single" | "hemisphere"; // colour traces by left / right / midline
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -57,6 +58,7 @@ export const DEFAULT_PREFS: Prefs = {
   channelLayouts: {},
   studySort: "recent",
   viewPresets: [],
+  traceColors: "single",
 };
 
 const KEY = "ov.prefs.v1";

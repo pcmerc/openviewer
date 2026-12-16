@@ -414,3 +414,17 @@ a.btn.disabled { opacity: .5; cursor: not-allowed; }
 .view-row.on .name { color: var(--accent); }
 .views-save { display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border); }
 .views-save .input.sm { flex: 1; width: auto; }
+
+/* ---------- split view / snapshot ---------- */
+.eeg-split { flex: 1; display: flex; min-height: 200px; }
+.eeg-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.eeg-split.on .eeg-pane + .eeg-pane { border-left: 2px solid var(--border-2); }
+.pane-strip { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 12px; font-size: 12.5px; background: var(--bg-2); border-bottom: 1px solid var(--border); }
+.pane-strip .btn.icon.sm { width: 24px; height: 24px; }
+.snapshot-dialog { width: min(960px, calc(100% - 32px)); }
+.snapshot-preview { width: 100%; max-height: 52vh; object-fit: contain; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; }
+.print-snapshot { display: none; }
+@media print {
+  body.printing-snapshot * { visibility: hidden !important; }
+  body.printing-snapshot .print-snapshot { display: block; visibility: visible !important; position: fixed; left: 0; top: 0; width: 100%; height: auto; }
+}

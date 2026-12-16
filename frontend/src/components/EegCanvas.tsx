@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Annotation, StudyDetail, WindowData } from "../api";
-import { layoutRows } from "../channels";
+import { channelGroup, layoutRows, type ChannelGroup } from "../channels";
 import type { ChannelLayout } from "../prefs";
 import { fmtTime } from "../time";
 import { commentColor } from "./ui";
@@ -16,7 +16,36 @@ export interface EegView {
   showGrid: boolean;
   showCalibration: boolean;
   timeFormat: "clock" | "elapsed";
+  traceColors: "single" | "hemisphere";
 }
+
+/** Colours the painter uses; read from the theme on screen, fixed for print snapshots. */
+interface Palette {
+  bg: string;
+  trace: string;
+  grid: string;
+  major: string;
+  label: string;
+  accent: string;
+  surface: string;
+  text: string;
+  axis: string;
+  border: string;
+  groups: Record<ChannelGroup, string>;
+}
+
+const PRINT: Palette = {
+  bg: "#ffffff", trace: "#111111", grid: "#ececec", major: "#cfcfcf", label: "#333333", accent: "#1d4ed8",
+  surface: "#ffffff", text: "#111111", axis: "#f5f5f5", border: "#cccccc",
+  groups: { left: "#1d4ed8", right: "#c62828", mid: "#111111", other: "#2e7d32" },
+};
+
+/** Options for a snapshot of what is on screen. */
+export interface SnapshotOptions {
+  print: boolean; // white background, dark traces
+  scale: number; // pixel density
+}
+export type SnapshotFn = (o: SnapshotOptions) => HTMLCanvasElement | null;
 
 interface Props {
   study: StudyDetail;
@@ -31,6 +60,7 @@ interface Props {
   drawTick: number;
   layout?: ChannelLayout;
   onLabels?: (labels: string[]) => void;
+  snapRef?: React.RefObject<SnapshotFn | null>;
 }
 
 /** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
@@ -50,7 +80,18 @@ function css(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels }: Props) {
+function screenPalette(): Palette {
+  const dark = document.documentElement.dataset.theme !== "light";
+  return {
+    bg: css("--eeg-bg"), trace: css("--eeg-trace"), grid: css("--eeg-grid"), major: css("--eeg-grid-major"), label: css("--eeg-label"),
+    accent: css("--accent"), surface: css("--surface"), text: css("--text"), axis: css("--bg-2"), border: css("--border"),
+    groups: dark
+      ? { left: "#7fa6ff", right: "#ff8f8f", mid: css("--eeg-trace"), other: "#5fd6a0" }
+      : { left: "#1d4ed8", right: "#c62828", mid: css("--eeg-trace"), other: "#2e7d32" },
+  };
+}
+
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -89,12 +130,29 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   const draw = () => {
     const c = canvas.current;
     if (!c || !size.current.w) return;
-    const v = viewRef.current ?? view;
-    const { w, h } = size.current;
     const dpr = window.devicePixelRatio || 1;
     const ctx = c.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const bg = css("--eeg-bg"), trace = css("--eeg-trace"), grid = css("--eeg-grid"), major = css("--eeg-grid-major"), label = css("--eeg-label");
+    paint(ctx, size.current.w, size.current.h, viewRef.current ?? view, screenPalette());
+  };
+
+  if (snapRef)
+    snapRef.current = ({ print, scale }) => {
+      const { w, h } = size.current;
+      if (!w) return null;
+      const out = document.createElement("canvas");
+      out.width = Math.round(w * scale);
+      out.height = Math.round(h * scale);
+      const ctx = out.getContext("2d")!;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      // Scale bars are always part of a snapshot.
+      paint(ctx, w, h, { ...(viewRef.current ?? view), showCalibration: true }, print ? PRINT : screenPalette());
+      return out;
+    };
+
+  const paint = (ctx: CanvasRenderingContext2D, w: number, h: number, v: EegView, pal: Palette) => {
+    const { bg, trace, grid, major, label } = pal;
+    const traceOf = (lbl: string) => (v.traceColors === "hemisphere" ? pal.groups[channelGroup(lbl)] : trace);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
@@ -154,11 +212,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       if (rows[k].sens !== null && rowH >= 22) {
         ctx.fillText(rows[k].label, GUTTER - 12, y - 6);
         ctx.font = `500 9.5px ${css("--font")}`;
-        ctx.fillStyle = css("--accent");
+        ctx.fillStyle = pal.accent;
         ctx.fillText(`${rows[k].sens} µV/mm`, GUTTER - 12, y + 7);
       } else {
         // Too little room for a second line: mark a sensitivity override by colour.
-        if (rows[k].sens !== null) ctx.fillStyle = css("--accent");
+        if (rows[k].sens !== null) ctx.fillStyle = pal.accent;
         ctx.fillText(rows[k].label, GUTTER - 12, y);
       }
     }
@@ -197,6 +255,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
         if (!arr) continue;
         const base = rowH * (k + 0.5);
         const scale = scaleOf(rows[k]);
+        ctx.strokeStyle = traceOf(rows[k].label);
         ctx.beginPath();
         for (let i = i0; i <= i1; i++) {
           const x = xOf(timeAt(i));
@@ -236,7 +295,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     // cursor
     if (cursor !== null && cursor >= t0 && cursor <= t1) {
       const x = Math.round(xOf(cursor)) + 0.5;
-      ctx.strokeStyle = css("--accent");
+      ctx.strokeStyle = pal.accent;
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -251,7 +310,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     if (measure && mrow) {
       const xA = xOf(measure.tA), xB = xOf(measure.tB);
       const yA = mrow.base + measure.vA * mrow.scale, yB = mrow.base + measure.vB * mrow.scale;
-      const acc = css("--accent");
+      const acc = pal.accent;
       ctx.save();
       ctx.beginPath();
       ctx.rect(GUTTER, 0, plotW, plotH);
@@ -273,22 +332,22 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       const tw = ctx.measureText(text).width + 16;
       const bx = Math.min(Math.max(GUTTER + 4, Math.max(xA, xB) + 8), w - tw - 4);
       const by = Math.max(4, Math.min(Math.min(yA, yB) - 26, plotH - 26));
-      ctx.fillStyle = css("--surface");
+      ctx.fillStyle = pal.surface;
       ctx.strokeStyle = acc;
       ctx.beginPath();
       ctx.roundRect(bx, by, tw, 22, 6);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = css("--text");
+      ctx.fillStyle = pal.text;
       ctx.textAlign = "left";
       ctx.fillText(text, bx + 8, by + 11.5);
       ctx.restore();
     }
 
     // time axis
-    ctx.fillStyle = css("--bg-2");
+    ctx.fillStyle = pal.axis;
     ctx.fillRect(0, plotH, w, AXIS);
-    ctx.strokeStyle = css("--border");
+    ctx.strokeStyle = pal.border;
     ctx.beginPath();
     ctx.moveTo(0, plotH + 0.5);
     ctx.lineTo(w, plotH + 0.5);
@@ -308,6 +367,14 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       const barH = 10 * PX_PER_MM;
       const x = w - 24 - pxPerSec;
       const y = plotH - 18;
+      // A backing box keeps the scale readable over busy traces.
+      ctx.font = `600 11px ${css("--font")}`;
+      const tw = ctx.measureText(`${v.sensitivity * 10} µV`).width;
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = bg;
+      ctx.fillRect(x - 8, y - barH - 8, Math.max(pxPerSec, tw + 6) + 16, barH + 14);
+      ctx.restore();
       ctx.strokeStyle = trace;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
