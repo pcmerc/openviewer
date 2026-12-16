@@ -76,6 +76,18 @@ class Settings(BaseSettings):
     session_absolute_timeout_hours: int = 12
     cookie_secure: bool = True
 
+    # ---- Multi-factor authentication (always required) ----
+    # A sign-in counts as multi-factor when the identity provider's token says so
+    # (an "amr" value or the "acr" value below). Otherwise OpenViewer asks for its
+    # own authenticator-app code (TOTP).
+    mfa_amr_values: list[str] = Field(default_factory=lambda: ["mfa", "hwk", "otp"])
+    mfa_acr_values: list[str] = Field(default_factory=list)
+    # 32 random bytes, base64: encrypts the authenticator secrets stored in the
+    # database. Required in production; keep it in a secrets manager.
+    mfa_secret_key: str = ""
+    totp_issuer: str = "OpenViewer"  # the name authenticator apps show
+    mfa_pending_minutes: int = 10  # how long a signed-in session may wait for its code
+
     # ---- Scanner ----
     scan_interval_seconds: float = 10.0
     scanner_enabled: bool = True
@@ -104,6 +116,8 @@ class Settings(BaseSettings):
                 raise ValueError("OV_COOKIE_SECURE must be true in production")
             if not self.public_base_url.startswith("https://"):
                 raise ValueError("OV_PUBLIC_BASE_URL must be https in production")
+            if not self.mfa_secret_key:
+                raise ValueError("OV_MFA_SECRET_KEY must be set in production (32 random bytes, base64)")
             for name in ("jwt_jwks_url", "jwt_login_url", "jwt_logout_url"):
                 v = getattr(self, name)
                 if v and not v.startswith("https://"):
@@ -115,6 +129,12 @@ class Settings(BaseSettings):
             raise ValueError(f"OV_JWT_ALGORITHMS must be a non-empty subset of {sorted(ASYMMETRIC_ALGORITHMS)}")
         if self.jwt_jwks_url and self.jwt_public_key:
             raise ValueError("set only one of OV_JWT_JWKS_URL and OV_JWT_PUBLIC_KEY")
+        if self.mfa_secret_key:
+            from .mfa import decode_key  # noqa: PLC0415 - avoids an import cycle
+
+            decode_key(self.mfa_secret_key)  # raises ValueError with a clear message
+        if not 1 <= self.mfa_pending_minutes <= 60:
+            raise ValueError("OV_MFA_PENDING_MINUTES must be between 1 and 60")
         if not 1 <= self.jwt_max_lifetime_minutes <= 24 * 60:
             raise ValueError("OV_JWT_MAX_LIFETIME_MINUTES must be between 1 and 1440")
         return self

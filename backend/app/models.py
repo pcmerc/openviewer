@@ -243,6 +243,26 @@ class ReportAddendum(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class UserMfa(Base):
+    """A person's OpenViewer authenticator (TOTP), used when their sign-in didn't prove MFA.
+
+    The secret is encrypted with OV_MFA_SECRET_KEY (AES-GCM, bound to the user).
+    Recovery codes are stored only as keyed hashes and work once each.
+    """
+
+    __tablename__ = "user_mfa"
+
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    secret_enc: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)  # false until the first code is confirmed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_step: Mapped[int] = mapped_column(BigInteger, default=0)  # newest accepted TOTP time step (no replays)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recovery_hashes: Mapped[list] = mapped_column(JSON, default=list)
+
+
 class AuditEvent(Base):
     """Append-only access log (HIPAA §164.312(b)). Never updated or deleted by the app."""
 
@@ -306,3 +326,5 @@ class UserSession(Base):
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     auth_method: Mapped[str] = mapped_column(String(16), default="cognito", server_default="cognito")
+    # How the second factor was shown: "" (not yet: only MFA endpoints are open), idp, totp, recovery.
+    mfa: Mapped[str] = mapped_column(String(16), default="", server_default="")

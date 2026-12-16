@@ -11,15 +11,18 @@ import numpy as np
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from .conftest import make_client, scan
+from .conftest import complete_mfa, make_client, scan
 
 
-def dev_login(client, user="alice", groups=("ov-user", "eeg-icu")):
+def dev_login(client, user="alice", groups=("ov-user", "eeg-icu"), mfa=True):
+    """Sign in with development sign-in and, unless mfa=False, pass the authenticator step."""
     r = client.post("/auth/dev-login", json={"username": user, "groups": list(groups)})
     assert r.status_code == 204, r.text
     me = client.get("/api/me")
     assert me.status_code == 200
-    return me.json()["csrf_token"]
+    if not mfa or not me.json()["roles"]:
+        return me.json()["csrf_token"]
+    return complete_mfa(client)
 
 
 @pytest.fixture
@@ -385,10 +388,15 @@ def test_concurrent_comments_from_many_users_all_persist(client, study_root):
     per_user = 5
     errors = []
 
+    # Sign everyone in first (authenticator codes use one shared test clock), then comment at once.
+    clients = {}
+    for name in users:
+        c = TestClient(client.app, base_url="https://testserver")
+        clients[name] = (c, dev_login(c, name))
+
     def worker(name):
         try:
-            c = TestClient(client.app, base_url="https://testserver")
-            csrf = dev_login(c, name)
+            c, csrf = clients[name]
             for j in range(per_user):
                 r = c.post(url, json={"onset": 10 + j, "text": f"{name}-note-{j}"}, headers={"X-CSRF-Token": csrf})
                 assert r.status_code == 201, r.text

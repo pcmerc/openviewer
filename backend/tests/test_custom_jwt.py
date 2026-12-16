@@ -99,11 +99,12 @@ def test_config_lists_providers(jwt_client):
 def test_jwt_sign_in_and_logout(jwt_client):
     c = jwt_client
     state, nonce = start(c)
-    r = exchange(c, mint(nonce), state)
+    r = exchange(c, mint(nonce, amr=["pwd", "mfa"]), state)  # the issuer did MFA
     assert r.status_code == 200 and r.json() == {"return_to": "/study/x"}
     assert "__Host-ov_session" in r.headers["set-cookie"]
     me = c.get("/api/me").json()
     assert me["name"] == "jdoe" and me["sub"] == "lambda-user-7" and me["roles"] == ["user"]
+    assert me["mfa"]["required"] is False and me["mfa"]["method"] == "idp"
     assert [s["location"]["id"] for s in c.get("/api/studies").json()["items"]] == ["icu"]
     r = c.post("/auth/logout", headers={"X-CSRF-Token": me["csrf_token"]})
     assert r.json()["logout_url"] == "https://auth-lambda.example.org/logout"
@@ -210,11 +211,30 @@ def test_groups_claim_and_jwks(app_env, monkeypatch):
     assert calls == ["https://auth-lambda.example.org/jwks.json"]
 
 
+def test_jwt_without_mfa_needs_authenticator(jwt_client):
+    from .conftest import complete_mfa
+
+    c = jwt_client
+    state, nonce = start(c)
+    assert exchange(c, mint(nonce, amr=["pwd"]), state).status_code == 200
+    me = c.get("/api/me").json()
+    assert me["mfa"] == {"required": True, "method": None, "enrolled": False, "recovery_left": 0}
+    r = c.get("/api/studies")
+    assert r.status_code == 403 and r.json()["detail"] == "mfa_required"
+    complete_mfa(c)
+    assert c.get("/api/studies").status_code == 200
+
+
 def test_bearer_custom_jwt(jwt_client):
     c = jwt_client
     c.cookies.clear()
-    r = c.get("/api/studies", headers={"Authorization": f"Bearer {mint()}"})
+    r = c.get("/api/studies", headers={"Authorization": f"Bearer {mint(amr=['mfa'])}"})
     assert r.status_code == 200 and [s["location"]["id"] for s in r.json()["items"]] == ["icu"]
+    # Without proof of MFA a token is refused for readers, and keeps only the dev role.
+    r = c.get("/api/studies", headers={"Authorization": f"Bearer {mint()}"})
+    assert r.status_code == 401 and "multi-factor" in r.json()["detail"]
+    r = c.get("/api/me", headers={"Authorization": f"Bearer {mint(groups=('ov-dev', 'ov-user', 'eeg-icu'))}"})
+    assert r.status_code == 200 and r.json()["roles"] == ["dev"]
     for bad in (mint(aud="x"), mint(iss="https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TEST"), "x" * 20000):
         assert c.get("/api/studies", headers={"Authorization": f"Bearer {bad}"}).status_code == 401
 
@@ -226,11 +246,15 @@ def test_bearer_custom_jwt(jwt_client):
         ({"OV_JWT_ALGORITHMS": '["none"]'}, "OV_JWT_ALGORITHMS"),
         ({"OV_JWT_JWKS_URL": "https://x/jwks", "OV_JWT_PUBLIC_KEY": "pem"}, "only one"),
         ({"OV_ENVIRONMENT": "production", "OV_JWT_JWKS_URL": "http://x/jwks", "OV_PUBLIC_BASE_URL": "https://a"}, "https"),
+        ({"OV_ENVIRONMENT": "production", "OV_PUBLIC_BASE_URL": "https://a", "OV_MFA_SECRET_KEY": ""}, "OV_MFA_SECRET_KEY must be set"),
+        ({"OV_MFA_SECRET_KEY": "dG9vIHNob3J0"}, "exactly 32 bytes"),
+        ({"OV_MFA_SECRET_KEY": "!!!"}, "32 bytes|base64"),
     ],
 )
 def test_config_guards(monkeypatch, env, msg):
     from app.config import Settings
 
+    monkeypatch.setenv("OV_MFA_SECRET_KEY", base64.b64encode(b"k" * 32).decode())
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     with pytest.raises(ValueError, match=msg):
