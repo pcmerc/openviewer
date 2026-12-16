@@ -65,6 +65,15 @@ class Study(Base):
     review_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
     review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # The reader the study is assigned to (empty when unassigned).
+    assigned_sub: Mapped[str] = mapped_column(String(200), default="", server_default="", index=True)
+    assigned_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    assigned_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # State of the interpretation report, kept here for the study list: "" (none) | draft | signed.
+    report_state: Mapped[str] = mapped_column(String(16), default="", server_default="")
+
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
     last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -133,6 +142,105 @@ class CommentCategory(Base):
 
     name: Mapped[str] = mapped_column(String(40), primary_key=True)
     position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class KnownUser(Base):
+    """People who have signed in, so studies can be assigned to them.
+
+    Refreshed at every sign-in. ``groups`` is the last set the identity
+    provider sent; it decides who can be offered for a study (a reader who
+    cannot see the study's location is never listed for it).
+    """
+
+    __tablename__ = "known_users"
+
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    groups: Mapped[list] = mapped_column(JSON, default=list)
+    last_sign_in: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class DetectionRun(Base):
+    """The latest automated candidate search on a study (one per study)."""
+
+    __tablename__ = "detection_runs"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | done | failed
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    seconds_analyzed: Mapped[float] = mapped_column(Float, default=0.0)
+    started_by_name: Mapped[str] = mapped_column(String(200), default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str] = mapped_column(String(200), default="")  # never contains PHI
+
+
+class Detection(Base):
+    """An automated spike or seizure candidate, for a reader to confirm or dismiss."""
+
+    __tablename__ = "detections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # spike | seizure
+    onset: Mapped[float] = mapped_column(Float)
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
+    channels: Mapped[list] = mapped_column(JSON, default=list)
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(16), default="candidate")  # candidate | confirmed | dismissed
+    reviewed_by_name: Mapped[str] = mapped_column(String(200), default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # the comment a confirmation added
+
+
+class ReportTemplate(Base):
+    """Starting text for interpretation reports, managed by admins."""
+
+    __tablename__ = "report_templates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    sections: Mapped[dict] = mapped_column(JSON, default=dict)  # section key -> text
+
+
+class InterpretationReport(Base):
+    """The reader's interpretation of a study (one per study).
+
+    A draft is shared by everyone who can review the study and edited with
+    optimistic concurrency (``rev``). Signing locks it: later changes are
+    addenda, and ``signed_hash`` is the SHA-256 of the signed content.
+    """
+
+    __tablename__ = "interpretation_reports"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | signed
+    template_name: Mapped[str] = mapped_column(String(80), default="")
+    sections: Mapped[dict] = mapped_column(JSON, default=dict)
+    rev: Mapped[int] = mapped_column(Integer, default=1)
+    created_by_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by_name: Mapped[str] = mapped_column(String(200), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    signed_by_sub: Mapped[str] = mapped_column(String(200), default="")
+    signed_by_name: Mapped[str] = mapped_column(String(200), default="")
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    signed_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class ReportAddendum(Base):
+    """Text added to a signed report. Never edited or removed."""
+
+    __tablename__ = "report_addenda"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    author_sub: Mapped[str] = mapped_column(String(200), default="")
+    author_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AuditEvent(Base):

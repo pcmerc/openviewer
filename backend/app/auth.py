@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from .config import Settings, get_settings
 from .db import get_db
 from .locations import Location
-from .models import UserSession
+from .models import KnownUser, UserSession
 
 ROLE_ADMIN, ROLE_DEV, ROLE_USER = "admin", "dev", "user"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -254,6 +254,12 @@ def create_session(
         auth_method=auth_method,
     )
     db.add(sess)
+    # Remember who signed in (and with which groups) so studies can be assigned to them.
+    known = db.get(KnownUser, sub)
+    if known is None:
+        known = KnownUser(sub=sub)
+        db.add(known)
+    known.name, known.groups, known.last_sign_in = (username or email or sub)[:200], list(groups), now
     # Opportunistic cleanup of expired sessions.
     db.execute(delete(UserSession).where(UserSession.expires_at < now))
     db.commit()

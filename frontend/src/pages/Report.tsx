@@ -1,4 +1,4 @@
-import { ArrowLeft, Printer } from "lucide-react";
+import { ArrowLeft, Printer, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, type StudyReport } from "../api";
 import { commentColor, maskName } from "../components/ui";
@@ -8,6 +8,13 @@ import { fmtDuration, fmtHMS, fmtTime, recordingStartClock } from "../time";
 
 const REVIEW_LABEL = { new: "Not reviewed", in_review: "In review", reviewed: "Reviewed" } as const;
 const STAGE_LABEL = { in_progress: "In progress", complete: "Complete" } as const;
+const SECTION_LABELS = [
+  ["history", "Clinical history"],
+  ["technique", "Technique"],
+  ["findings", "Findings"],
+  ["impression", "Impression"],
+  ["correlation", "Clinical correlation"],
+] as const;
 const catLabel = (a: { category: string; origin: string }) => a.category || (a.origin === "file" ? "From study file" : "Uncategorized");
 
 /** A printable summary of one study: details, review state and every comment. */
@@ -15,6 +22,7 @@ export default function Report({ id }: { id: string }) {
   const [prefs] = usePrefs();
   const [r, setR] = useState<StudyReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [withComments, setWithComments] = useState(true);
 
   useEffect(() => {
     api.report(id).then(setR, (e: Error) => setErr(e.message));
@@ -59,6 +67,9 @@ export default function Report({ id }: { id: string }) {
             <ArrowLeft size={16} /> Back
           </button>
           <div className="spacer" />
+          <label className="report-opt">
+            <input type="checkbox" checked={withComments} onChange={(e) => setWithComments(e.target.checked)} /> Include the comment list
+          </label>
           <span className="faint">Contains patient information. Handle printed copies accordingly.</span>
           <button className="btn primary" onClick={() => window.print()}>
             <Printer size={16} /> Print
@@ -67,7 +78,7 @@ export default function Report({ id }: { id: string }) {
 
         <header className="report-head">
           <div>
-            <h1>EEG study report</h1>
+            <h1>{r.interpretation ? "EEG report" : "EEG study report"}</h1>
             <div className="muted">
               Generated {generated.toLocaleString()} by {r.generated_by}
             </div>
@@ -111,7 +122,9 @@ export default function Report({ id }: { id: string }) {
           </div>
         </section>
 
-        <section className="card report-section">
+        {r.interpretation && <Interpretation rep={r.interpretation} />}
+
+        {withComments && <section className="card report-section">
           <h2>Comments</h2>
           {categories.length > 0 && (
             <div className="report-cats">
@@ -153,12 +166,48 @@ export default function Report({ id }: { id: string }) {
               </tbody>
             </table>
           )}
-        </section>
+        </section>}
 
         <footer className="report-foot faint">
           OpenViewer · study {r.id.slice(0, 8)} · {generated.toISOString()}
         </footer>
       </div>
     </div>
+  );
+}
+
+function Interpretation({ rep }: { rep: NonNullable<StudyReport["interpretation"]> }) {
+  const draft = rep.status === "draft";
+  return (
+    <section className={`card report-section report-interp ${draft ? "draft" : ""}`}>
+      <h2>
+        Interpretation
+        {draft && <span className="badge warn" style={{ marginLeft: 10 }}>Draft · not signed</span>}
+      </h2>
+      {SECTION_LABELS.filter(([k]) => rep.sections[k].trim()).map(([k, label]) => (
+        <div key={k} className={`report-interp-sec ${k}`}>
+          <h3>{label}</h3>
+          <div className="report-interp-text">{rep.sections[k]}</div>
+        </div>
+      ))}
+      {rep.status === "signed" ? (
+        <div className={`report-sign ${rep.integrity === "mismatch" ? "bad" : ""}`}>
+          {rep.integrity === "mismatch" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
+          <div>
+            Electronically signed by <b>{rep.signed_by}</b> on {rep.signed_at && new Date(rep.signed_at).toLocaleString()}
+            {rep.integrity === "mismatch" && <div>Warning: the text no longer matches what was signed.</div>}
+            <div className="faint mono report-hash">SHA-256 {rep.hash}</div>
+          </div>
+        </div>
+      ) : (
+        <div className="faint">Last changed by {rep.updated_by}{rep.updated_at && ` on ${new Date(rep.updated_at).toLocaleString()}`}. This report has not been signed.</div>
+      )}
+      {rep.addenda.map((a) => (
+        <div key={a.id} className="report-interp-sec addendum">
+          <h3>Addendum · {a.author}{a.created_at && ` · ${new Date(a.created_at).toLocaleString()}`}</h3>
+          <div className="report-interp-text">{a.text}</div>
+        </div>
+      ))}
+    </section>
   );
 }

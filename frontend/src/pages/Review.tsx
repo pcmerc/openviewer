@@ -1,21 +1,33 @@
 import {
-  ArrowLeft, BarChart3, Blocks, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, EyeOff, FileText, Keyboard, MessageSquare,
-  Pause, Play, Rows3, StepBack, StepForward, Users,
+  Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
+  EyeOff, FilePenLine, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type ReviewState, type StudyDetail, type Trends } from "../api";
+import { api, type Annotation, type Detection, type DetectionRun, type ReviewState, type StudyDetail, type Trends } from "../api";
+import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
+import DetectionsPanel from "../components/DetectionsPanel";
 import ExportDialog from "../components/ExportDialog";
+import ReportPanel from "../components/ReportPanel";
 import CommentsPanel from "../components/CommentsPanel";
-import EegCanvas, { type EegView } from "../components/EegCanvas";
+import EegCanvas, { type EegView, type SnapshotFn } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
+import SnapshotDialog from "../components/SnapshotDialog";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
+import ViewsPanel from "../components/ViewsPanel";
 import { Ctl, initials, maskName, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
-import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs } from "../prefs";
+import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { fmtTime, parseTimeInput } from "../time";
+
+/** "12 min after" / "3 s before" the pinned page. */
+function fmtGap(d: number): string {
+  const a = Math.abs(d);
+  const txt = a < 60 ? `${Math.round(a)} s` : a < 3600 ? `${Math.round(a / 60)} min` : `${(a / 3600).toFixed(1)} h`;
+  return a < 0.5 ? "same time as pinned" : `${txt} ${d > 0 ? "after" : "before"} pinned`;
+}
 
 export default function Review({ id, initialTime }: { id: string; initialTime?: number }) {
   const [prefs, setPrefs] = usePrefs();
@@ -27,6 +39,10 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [cursor, setCursor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [showSide, setShowSide] = useState(true);
+  const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">("comments");
+  const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
+  const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
+  const [analysis, setAnalysis] = useState(false);
   const [plotWidth, setPlotWidth] = useState(1200);
   const [drawTick, setDrawTick] = useState(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -35,8 +51,27 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [goto, setGoto] = useState<string | null>(null);
   const [editMontage, setEditMontage] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [showViews, setShowViews] = useState(false);
+  const [compareT, setCompareT] = useState<number | null>(null); // split view: the pinned page's start
+  const [snapshot, setSnapshot] = useState(false);
+  const snapMain = useRef<SnapshotFn | null>(null);
+  const snapCompare = useRef<SnapshotFn | null>(null);
   const [montageRev, setMontageRev] = useState(0);
   const toast = useToast();
+  const loadDetections = useCallback(
+    (background = false) => api.detections(id, background).then(setDet).catch(() => {}),
+    [id],
+  );
+  useEffect(() => {
+    loadDetections();
+  }, [loadDetections]);
+  // While a search runs, follow its progress.
+  useEffect(() => {
+    if (det.run?.status !== "running") return;
+    const iv = setInterval(() => loadDetections(true), 2000);
+    return () => clearInterval(iv);
+  }, [det.run?.status, loadDetections]);
+  const openCandidates = useMemo(() => det.items.filter((d) => d.status === "candidate"), [det.items]);
   const setReview = (state: ReviewState) =>
     api
       .setReview(id, state)
@@ -119,9 +154,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   }, [t, tb, get, version]);
 
   // ----- playback (rAF updates the canvas directly; React state at ~8 Hz)
-  const view: EegView = { t, timebase: tb, sensitivity: prefs.sensitivity, showGrid: prefs.showGrid, showCalibration: prefs.showCalibration, timeFormat: prefs.timeFormat };
+  const view: EegView = {
+    t, timebase: tb, sensitivity: prefs.sensitivity, showGrid: prefs.showGrid, showCalibration: prefs.showCalibration, timeFormat: prefs.timeFormat,
+    traceColors: prefs.traceColors,
+  };
   const viewRef = useRef<EegView>(view);
   viewRef.current = { ...view, t: playing ? viewRef.current.t : t };
+  const compareView: EegView = { ...view, t: compareT ?? 0 };
+  const compareRef = useRef<EegView>(compareView);
+  compareRef.current = compareView;
 
   useEffect(() => {
     if (!playing) return;
@@ -174,6 +215,27 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     [annotations, seek, tb],
   );
 
+  const applyView = useCallback(
+    (v: ViewPreset) => {
+      const ok = !!study?.montages.some((m) => m.id === v.montage);
+      setPrefs({ ...(ok ? { montage: v.montage } : {}), timebase: v.timebase, sensitivity: v.sensitivity, lff: v.lff, hff: v.hff, notch: v.notch });
+      toast(ok ? `View: ${v.name}` : `View: ${v.name} (montage not available for this study)`);
+    },
+    [study, setPrefs, toast],
+  );
+
+  // A link to this study at the comment cursor, or else at the current page.
+  const copyLink = useCallback(async () => {
+    const at = cursor ?? viewRef.current.t;
+    const url = `${location.origin}/review/${id}?t=${Math.max(0, at).toFixed(1)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(`Link copied: ${study ? fmtTime(study, at, prefs.timeFormat) : ""}. Only people with access to this study can open it.`);
+    } catch {
+      window.prompt("Copy this link", url);
+    }
+  }, [cursor, id, study, prefs.timeFormat, toast]);
+
   // ----- keyboard
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -189,17 +251,20 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
       else if (e.key === "ArrowDown") setPrefs({ sensitivity: SENSITIVITIES[Math.min(SENSITIVITIES.length - 1, SENSITIVITIES.indexOf(prefs.sensitivity) + 1)] });
       else if (e.key.toLowerCase() === "c") {
         setShowSide(true);
+        setSideTab("comments");
         setTimeout(() => composerRef.current?.focus(), 0);
       } else if (e.key.toLowerCase() === "n" || e.key.toLowerCase() === "p") {
         gotoComment(e.key.toLowerCase() === "n" ? 1 : -1);
       } else if (e.key.toLowerCase() === "g") {
         setGoto("");
+      } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && prefs.viewPresets[Number(e.key) - 1]) {
+        applyView(prefs.viewPresets[Number(e.key) - 1]);
       } else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, setPrefs, gotoComment]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, setPrefs, gotoComment, applyView]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -297,6 +362,15 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             <span className="faint">{prefs.timeFormat === "clock" ? "clock time" : "elapsed"}</span>
           </form>
         )}
+        <button className="btn icon" title="Copy a link to this time (the comment cursor, or else this page)" aria-label="Copy link to this time" onClick={copyLink}>
+          <Link2 size={17} />
+        </button>
+        <button className="btn icon" title="Analysis: spectrum and scalp map of this page or a measured stretch" aria-label="Analysis" onClick={() => setAnalysis(true)}>
+          <Activity size={17} />
+        </button>
+        <button className="btn icon" title="Snapshot of the EEG on screen, with scale bars" aria-label="Snapshot" onClick={() => setSnapshot(true)}>
+          <Camera size={17} />
+        </button>
         <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
           <FileText size={17} />
         </button>
@@ -306,8 +380,40 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         <button className={`btn icon ${prefs.showTrends ? "active" : ""}`} title="Trends" aria-label="Toggle trends" onClick={() => setPrefs({ showTrends: !prefs.showTrends })}>
           <BarChart3 size={17} />
         </button>
-        <button className={`btn icon ${showSide ? "active" : ""}`} title="Comments" aria-label="Toggle comments" onClick={() => setShowSide((s) => !s)}>
+        <button
+          className={`btn icon ${showSide && sideTab === "candidates" ? "active" : ""}`}
+          title="Automated spike and seizure candidates"
+          aria-label="Toggle candidates"
+          onClick={() => {
+            setSideTab("candidates");
+            setShowSide((s) => !(s && sideTab === "candidates"));
+          }}
+        >
+          <ScanSearch size={17} />
+          {openCandidates.length > 0 && <span className="icon-count">{openCandidates.length > 99 ? "99+" : openCandidates.length}</span>}
+        </button>
+        <button
+          className={`btn icon ${showSide && sideTab === "comments" ? "active" : ""}`}
+          title="Comments"
+          aria-label="Toggle comments"
+          onClick={() => {
+            setSideTab("comments");
+            setShowSide((s) => !(s && sideTab === "comments"));
+          }}
+        >
           <MessageSquare size={17} />
+        </button>
+        <button
+          className={`btn icon ${showSide && sideTab === "report" ? "active" : ""}`}
+          title={study.report === "signed" ? "Report (signed)" : study.report === "draft" ? "Report (draft)" : "Write the report"}
+          aria-label="Toggle report"
+          onClick={() => {
+            setSideTab("report");
+            setShowSide((s) => !(s && sideTab === "report"));
+          }}
+        >
+          <FilePenLine size={17} />
+          {study.report === "draft" && <span className="icon-dot" />}
         </button>
       </div>
 
@@ -327,6 +433,21 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         </div>
         <Ctl label="Speed" value={prefs.playbackSpeed} options={SPEEDS} onChange={(v) => setPrefs({ playbackSpeed: v })} format={(v) => `${v}×`} />
         <div className="sep" />
+        <div className="anchor">
+          <button className={`btn sm ${showViews ? "active" : ""}`} title="Saved views (keys 1–9)" onClick={() => setShowViews((x) => !x)}>
+            <Bookmark size={14} /> Views
+          </button>
+          {showViews && (
+            <ViewsPanel
+              views={prefs.viewPresets}
+              current={{ montage, timebase: tb, sensitivity: prefs.sensitivity, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch }}
+              montageName={(mid) => montages.find((m) => m.id === mid)?.name ?? null}
+              onApply={applyView}
+              onChange={(v) => setPrefs({ viewPresets: v })}
+              onClose={() => setShowViews(false)}
+            />
+          )}
+        </div>
         <Ctl
           label="Montage"
           value={montage}
@@ -365,6 +486,22 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
             />
           )}
         </div>
+        <button
+          className={`btn icon sm ${compareT !== null ? "active" : ""}`}
+          title={compareT !== null ? "Close the split view" : "Split view: pin this page beside the EEG to compare with another time"}
+          aria-label="Split view"
+          onClick={() => setCompareT((c) => (c === null ? t : null))}
+        >
+          <Columns2 size={15} />
+        </button>
+        <button
+          className={`btn icon sm ${prefs.traceColors === "hemisphere" ? "active" : ""}`}
+          title={prefs.traceColors === "hemisphere" ? "Colours: left blue, right red, midline neutral, other green (click for one colour)" : "Colour channels by left / right / midline"}
+          aria-label="Colour channels by hemisphere"
+          onClick={() => setPrefs({ traceColors: prefs.traceColors === "hemisphere" ? "single" : "hemisphere" })}
+        >
+          <Palette size={15} />
+        </button>
         <Ctl label="Time" value={tb} options={TIMEBASES} onChange={(v) => { setPrefs({ timebase: v }); seek(t); }} format={(v) => `${v} s`} title="Seconds per page" />
         <Ctl label="Sens" value={prefs.sensitivity} options={SENSITIVITIES} onChange={(v) => setPrefs({ sensitivity: v })} format={(v) => `${v} µV/mm`} title="Sensitivity (↑/↓)" />
         <div className="sep" />
@@ -376,11 +513,35 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           className="btn ghost icon"
           tabIndex={0}
           aria-label="Keyboard shortcuts"
-          title={"Keyboard shortcuts\n← / →  or  PgUp / PgDn  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment\nG  go to time\nDrag on a channel  measure time, frequency and amplitude\nEsc  clear measurement"}
+          title={"Keyboard shortcuts\n← / →  or  PgUp / PgDn  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment\nG  go to time\n1–9  saved views\nDrag on a channel  measure time, frequency and amplitude\nEsc  clear measurement"}
         >
           <Keyboard size={16} />
         </span>
       </div>
+
+      {analysis && (
+        <AnalysisDialog
+          study={study}
+          montage={montage}
+          page={{ start: t, duration: Math.min(tb, Math.max(1, duration - t)) }}
+          measured={measured ? { start: measured.tA, duration: measured.tB - measured.tA } : null}
+          cursor={cursor}
+          filters={{ lff: prefs.lff, hff: prefs.hff, notch: prefs.notch }}
+          timeFormat={prefs.timeFormat}
+          onClose={() => setAnalysis(false)}
+        />
+      )}
+
+      {snapshot && (
+        <SnapshotDialog
+          study={study}
+          panes={compareT !== null ? [{ snap: snapCompare.current, t: compareT, title: "Pinned" }, { snap: snapMain.current, t, title: "Current" }] : [{ snap: snapMain.current, t }]}
+          montageName={montages.find((m) => m.id === montage)?.name ?? montage}
+          settings={{ timebase: tb, sensitivity: prefs.sensitivity, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch }}
+          timeFormat={prefs.timeFormat}
+          onClose={() => setSnapshot(false)}
+        />
+      )}
 
       {exporting && (
         <ExportDialog study={study} t={t} tb={tb} duration={duration} timeFormat={prefs.timeFormat} onClose={() => setExporting(false)} />
@@ -401,23 +562,87 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           {prefs.showTrends && (
             <TrendsPanel trends={trends} windowStart={t} windowLen={tb} annotations={annotations} onSeek={jump} />
           )}
-          <EegCanvas
-            study={study}
-            view={view}
-            viewRef={viewRef}
-            getChunk={get}
-            version={version}
-            annotations={annotations}
-            cursor={cursor}
-            onPick={setCursor}
-            onSize={setPlotWidth}
-            drawTick={drawTick}
-            layout={prefs.channelLayouts[montage]}
-            onLabels={setLabels}
-          />
+          <div className={`eeg-split ${compareT !== null ? "on" : ""}`}>
+            {compareT !== null && (
+              <div className="eeg-pane">
+                <div className="pane-strip">
+                  <b>Pinned</b>
+                  <span className="mono">{fmtTime(study, compareT, prefs.timeFormat)}</span>
+                  <span className="spacer" />
+                  <button className="btn ghost icon sm" title="Previous page" aria-label="Pinned: previous page" onClick={() => setCompareT((c) => Math.max(0, (c ?? 0) - tb))}><ChevronLeft size={14} /></button>
+                  <button className="btn ghost icon sm" title="Next page" aria-label="Pinned: next page" onClick={() => setCompareT((c) => Math.min(Math.max(0, duration - tb), (c ?? 0) + tb))}><ChevronRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Swap: pin the current page and go to the pinned one" aria-label="Swap pinned and current" onClick={() => { const c = compareT; setCompareT(t); seek(c); }}><ArrowLeftRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Close split view" aria-label="Close split view" onClick={() => setCompareT(null)}><X size={14} /></button>
+                </div>
+                <EegCanvas
+                  study={study}
+                  view={compareView}
+                  viewRef={compareRef}
+                  getChunk={get}
+                  version={version}
+                  annotations={annotations}
+                  cursor={cursor}
+                  onPick={setCursor}
+                  onSize={() => {}}
+                  drawTick={drawTick}
+                  layout={prefs.channelLayouts[montage]}
+                  snapRef={snapCompare}
+                  detections={openCandidates}
+                />
+              </div>
+            )}
+            <div className="eeg-pane">
+              {compareT !== null && (
+                <div className="pane-strip">
+                  <b>Current</b>
+                  <span className="mono">{fmtTime(study, t, prefs.timeFormat)}</span>
+                  <span className="faint">{fmtGap(t - compareT)}</span>
+                </div>
+              )}
+              <EegCanvas
+                study={study}
+                view={view}
+                viewRef={viewRef}
+                getChunk={get}
+                version={version}
+                annotations={annotations}
+                cursor={cursor}
+                onPick={setCursor}
+                onSize={setPlotWidth}
+                drawTick={drawTick}
+                layout={prefs.channelLayouts[montage]}
+                onLabels={setLabels}
+                snapRef={snapMain}
+                detections={openCandidates}
+                onMeasure={setMeasured}
+              />
+            </div>
+          </div>
           <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} />
         </div>
-        {showSide && (
+        {showSide && sideTab === "candidates" && (
+          <DetectionsPanel
+            study={study}
+            run={det.run}
+            items={det.items}
+            reload={() => loadDetections(true)}
+            onConfirmed={() => loadAnnotations(true)}
+            onJump={(x) => jump(x)}
+            timeFormat={prefs.timeFormat}
+          />
+        )}
+        {showSide && sideTab === "report" && (
+          <ReportPanel
+            study={study}
+            annotations={annotations}
+            timeFormat={prefs.timeFormat}
+            onSigned={() =>
+              api.study(id).then((s) => setStudy((cur) => (cur ? { ...cur, review: s.review, report: s.report } : cur)), () => {})
+            }
+            onStatus={(r) => setStudy((cur) => (cur && cur.report !== r ? { ...cur, report: r } : cur))}
+          />
+        )}
+        {showSide && sideTab === "comments" && (
           <CommentsPanel
             study={study}
             annotations={annotations}

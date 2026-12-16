@@ -16,18 +16,20 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
 from ..config import get_settings
 from ..db import get_db
 from ..eeg import (
     MONTAGES, available_montages, build_custom_montage, build_montage, compute_trends, display_label, is_eeg,
     montage_as_names, normalize_label, render_window,
 )
+from ..analysis import MAP_BANDS, MAX_SPECTRUM_SECONDS, scalp_map, spectrum
 from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
 from ..locations import Location
-from ..models import Annotation, Study, StudyPresence
+from ..models import Annotation, InterpretationReport, KnownUser, Study, StudyPresence
+from ..reporting import addenda_for, interpretation_out
 from ..writeback import WritebackError, display_text, write_annotations
 from .montages import current_categories, find_montage, montage_out, visible_montages
 
@@ -117,6 +119,13 @@ def study_summary(s: Study, loc: Location) -> dict:
             "by": s.review_by_name or None,
             "at": s.review_at.isoformat() if s.review_at else None,
         },
+        "assigned": {
+            "id": s.assigned_sub,
+            "name": s.assigned_name,
+            "by": s.assigned_by_name or None,
+            "at": s.assigned_at.isoformat() if s.assigned_at else None,
+        } if s.assigned_sub else None,
+        "report": s.report_state or None,  # None | draft | signed
     }
 
 
@@ -128,6 +137,8 @@ def list_studies(
     stage: Literal["", "in_progress", "complete"] = "",
     review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
     sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
+    assigned: Literal["", "me", "unassigned"] = "",
+    report: Literal["", "none", "draft", "signed"] = "",
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -155,7 +166,17 @@ def list_studies(
         "needs_review": sum(1 for s in rows if needs(s)),
         "in_review": sum(1 for s in rows if s.review_state == "in_review"),
         "reviewed": sum(1 for s in rows if s.review_state == "reviewed"),
+        # My queue: assigned to me and not yet reviewed.
+        "mine": sum(1 for s in rows if s.assigned_sub == p.sub and needs(s)),
+        "unassigned": sum(1 for s in rows if not s.assigned_sub and needs(s)),
+        "report_draft": sum(1 for s in rows if s.report_state == "draft"),
     }
+    if assigned == "me":
+        rows = [s for s in rows if s.assigned_sub == p.sub]
+    elif assigned == "unassigned":
+        rows = [s for s in rows if not s.assigned_sub]
+    if report:
+        rows = [s for s in rows if (s.report_state or "none") == report]
     if stage:
         rows = [s for s in rows if stages[s.id] == stage]
     if review == "needs_review":
@@ -200,6 +221,53 @@ def set_review(
     db.commit()
     audit.record(p.sub, "study.review", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"before": before, "after": body.state})
+    return study_summary(study, loc)
+
+
+def eligible_readers(db: Session, loc: Location) -> list[KnownUser]:
+    """People who have signed in as a reader (user or admin role) and can see the location."""
+    settings = get_settings()
+    out = []
+    for u in db.scalars(select(KnownUser).order_by(KnownUser.name)):
+        groups = list(u.groups or [])
+        if loc.groups.intersection(groups) and roles_for(groups, settings) & {ROLE_USER, ROLE_ADMIN}:
+            out.append(u)
+    return out
+
+
+@router.get("/studies/{study_id}/readers")
+def list_readers(
+    study_id: str, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    """Who the study can be assigned to: readers who can see its location (as of their last sign-in)."""
+    study, loc = load_study(db, request, p, study_id)
+    return {"items": [{"id": u.sub, "name": u.name, "me": u.sub == p.sub} for u in eligible_readers(db, loc)]}
+
+
+class AssignIn(BaseModel):
+    reader: str | None = Field(None, max_length=200)  # a reader's id, or null to unassign
+
+
+@router.put("/studies/{study_id}/assign")
+def assign_study(
+    study_id: str, body: AssignIn, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    """Assign the study to a reader who can see it, or unassign it."""
+    study, loc = load_study(db, request, p, study_id)
+    before = study.assigned_name or None
+    if body.reader:
+        target = next((u for u in eligible_readers(db, loc) if u.sub == body.reader), None)
+        if target is None:
+            raise HTTPException(422, "that reader cannot see this study")
+        study.assigned_sub, study.assigned_name = target.sub, target.name
+        study.assigned_by_name, study.assigned_at = p.display, datetime.now(timezone.utc)
+    else:
+        study.assigned_sub, study.assigned_name, study.assigned_by_name, study.assigned_at = "", "", "", None
+    db.commit()
+    audit.record(p.sub, "study.assign", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"before": before, "after": study.assigned_name or None})
     return study_summary(study, loc)
 
 
@@ -285,6 +353,54 @@ def _resolve_montage(db: Session, p: Principal, rec: Recording, montage: str):
     return build_custom_montage(rec, m.derivations, m.include_other)
 
 
+@router.get("/studies/{study_id}/spectrum")
+def get_spectrum(
+    study_id: str,
+    request: Request,
+    start: float = Query(..., ge=0),
+    duration: float = Query(..., ge=1, le=MAX_SPECTRUM_SECONDS),
+    montage: str = Query("double_banana", max_length=80),
+    notch: float | None = Query(None, gt=0, le=1000),
+    p: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+):
+    """Power spectrum of each channel over a stretch of the recording."""
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    try:
+        out = spectrum(rec, start, duration, _resolve_montage(db, p, rec, montage), notch)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit.record(p.sub, "study.analysis", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+    return out
+
+
+@router.get("/studies/{study_id}/map")
+def get_map(
+    study_id: str,
+    request: Request,
+    mode: Literal["voltage", "power"] = "voltage",
+    t: float = Query(0.0, ge=0),
+    start: float = Query(0.0, ge=0),
+    duration: float = Query(10.0, ge=1, le=MAX_SPECTRUM_SECONDS),
+    band: str = Query("alpha", pattern="^(" + "|".join(MAP_BANDS) + ")$"),
+    lff: float | None = Query(None, gt=0, le=100),
+    hff: float | None = Query(None, gt=0, le=1000),
+    notch: float | None = Query(None, gt=0, le=1000),
+    p: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+):
+    """Values per scalp electrode (common average reference) for a topographic map."""
+    study, loc = load_study(db, request, p, study_id)
+    rec = _open_files(study, loc)
+    try:
+        out = scalp_map(rec, mode, t, start, duration, band, lff, hff, notch)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit.record(p.sub, "study.analysis", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+    return out
+
+
 @router.get("/studies/{study_id}/montages/{montage_id}")
 def montage_derivations(study_id: str, montage_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     """A montage's derivations by channel name, as a starting point in the montage editor."""
@@ -345,6 +461,22 @@ def export_segment(
     })
 
 
+class SnapshotIn(BaseModel):
+    action: Literal["download", "print"]
+    identified: bool  # patient name and MRN drawn on the picture
+
+
+@router.post("/studies/{study_id}/snapshot", status_code=204)
+def record_snapshot(
+    study_id: str, body: SnapshotIn, request: Request,
+    p: Principal = Depends(current_principal), db: Session = Depends(get_db),
+):
+    """Snapshots are drawn in the browser; this records that one left the screen."""
+    study, _ = load_study(db, request, p, study_id)
+    audit.record(p.sub, "study.snapshot", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"action": body.action, "identified": body.identified})
+
+
 @router.get("/studies/{study_id}/report")
 def study_report(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     """Everything the printable study report shows, in one audited request."""
@@ -360,6 +492,7 @@ def study_report(study_id: str, request: Request, p: Principal = Depends(current
         "channels": [display_label(lbl) for lbl, _ in rec.channels],
         "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
         "annotations": [annotation_out(a, p) for a in _live_annotations(db, study.id)],
+        "interpretation": interpretation_out(db.get(InterpretationReport, study.id), addenda_for(db, study.id)),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "generated_by": p.display,
     }

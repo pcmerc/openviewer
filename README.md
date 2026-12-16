@@ -16,16 +16,18 @@ Many clinicians can review and comment on the same study at the same time.
 | Area | What it does |
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
-| Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. |
+| Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. Assign studies to a reader (only readers who can see the study's location are offered) and work from **My queue**; assignments are audited. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
-| Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment buttons. |
+| Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment buttons. Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view to compare a pinned page with the current one. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
+| Analysis | Power spectrum of the page or a measured stretch (left and right hemisphere means, any single channel, band power table). Scalp maps of band power or voltage at a moment, on the average reference. Spike and seizure **candidates**: an on-demand search of the whole study marks possible events on the trace for a reader to confirm (which adds a comment) or dismiss; reviewed candidates survive a new search. This is an automated screening aid, not validated for diagnosis. Searches and reviews are audited. |
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
 | Comments | Categories (a standard list managed by admins), durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
-| Reports and export | Printable study report (patient and recording details, review state, all comments) from the study list or the review screen. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
+| Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
+| Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
-| Roles | `admin` (audit log, system status, rescan), `user` (review + comment), `dev` (API access to system status only, no Admin page). |
+| Roles | `admin` (audit log, system status, rescan, comment categories, report templates), `user` (review, comment, write and sign reports), `dev` (API access to system status only, no Admin page). |
 
 ## Architecture
 
@@ -58,14 +60,18 @@ backend/app/
   formats/        format readers (base interface, LAY/DAT, EDF/BDF)
   layfile.py      .lay parsing and comment-section editing
   eeg.py          montages, filters, decimation, trends
+  analysis.py     spectra and scalp maps
+  detect.py       spike and seizure candidate search
+  reporting.py    interpretation report sections, signing hash
   scanner.py      polling indexer
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log
-  api/            HTTP routes (auth, studies/comments, admin)
+  api/            HTTP routes (auth, studies/comments, detections, reports, admin)
 frontend/src/
   pages/          Studies, Review, Settings, Admin, Login
-  components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel
+  components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
+                  AnalysisDialog, DetectionsPanel, ReportPanel
 ```
 
 ## Authentication
@@ -175,7 +181,10 @@ two different locations are not followed.
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
   row per user and study every 5 min), report views, EDF exports (range and
-  whether they were anonymized), comment changes and admin actions. A
+  whether they were anonymized), snapshots, assignments, spectrum and map
+  views, candidate searches and reviews, interpretation report views, edits,
+  signatures and addenda (which sections changed, never the text), comment
+  changes and admin actions. A
   database trigger makes the table append-only. Stream it to CloudWatch / S3
   Object Lock for long-term retention.
 * Automatic logoff after 15 minutes of inactivity, enforced on the server,

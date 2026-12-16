@@ -56,6 +56,12 @@ export default function Settings({ me }: { me: Me }) {
             <Setting title="Grid lines" desc="One-second divisions on the EEG.">
               <Switch label="Grid lines" checked={prefs.showGrid} onChange={(v) => set({ showGrid: v })} />
             </Setting>
+            <Setting title="Channel colours" desc="One colour for every trace, or left hemisphere blue, right red, midline neutral and non-EEG channels green.">
+              <div className="seg">
+                <button className={prefs.traceColors === "single" ? "on" : ""} onClick={() => set({ traceColors: "single" })}>One colour</button>
+                <button className={prefs.traceColors === "hemisphere" ? "on" : ""} onClick={() => set({ traceColors: "hemisphere" })}>By hemisphere</button>
+              </div>
+            </Setting>
             <Setting title="Calibration mark" desc="Scale bar showing 10 mm of amplitude and 1 second.">
               <Switch label="Calibration mark" checked={prefs.showCalibration} onChange={(v) => set({ showCalibration: v })} />
             </Setting>

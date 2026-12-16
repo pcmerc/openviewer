@@ -23,3 +23,22 @@ export function layoutRows(labels: string[], layout?: ChannelLayout): Row[] {
 export function orderedLabels(labels: string[], layout?: ChannelLayout): string[] {
   return layoutRows(labels, layout ? { ...layout, hidden: [] } : undefined).map((r) => r.label);
 }
+
+export type ChannelGroup = "left" | "right" | "mid" | "other";
+
+const ELECTRODE = /^(FP|AF|F|FC|FT|C|CP|T|TP|P|PO|O|A|M|SP|I|N)(\d+|Z)$/i;
+const IGNORE = new Set(["AVG", "AV", "REF", "CAR", "GND"]);
+
+/** Left (odd), right (even) or midline (z) for an EEG derivation; "other" for ECG, EOG and the like. */
+export function channelGroup(label: string): ChannelGroup {
+  const parts = label.replace(/^EEG\s+/i, "").split(/\s*-\s*/).map((p) => p.trim()).filter((p) => p && !IGNORE.has(p.toUpperCase()));
+  if (!parts.length) return "other";
+  const sides = new Set<ChannelGroup>();
+  for (const p of parts) {
+    const m = ELECTRODE.exec(p);
+    if (!m) return "other";
+    sides.add(/z/i.test(m[2]) ? "mid" : Number(m[2]) % 2 ? "left" : "right");
+  }
+  // A derivation across hemispheres (e.g. transverse F3-Fz-F4 links) reads as midline.
+  return sides.size === 1 ? [...sides][0] : "mid";
+}

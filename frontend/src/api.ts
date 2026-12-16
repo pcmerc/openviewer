@@ -28,6 +28,8 @@ export interface StudySummary {
   last_growth_at: string | null;
   stage: "in_progress" | "complete" | null; // from the folder the study is in
   review: { state: ReviewState; by: string | null; at: string | null };
+  assigned: { id: string; name: string; by: string | null; at: string | null } | null;
+  report: "draft" | "signed" | null; // interpretation report state
 }
 
 export type ReviewState = "new" | "in_review" | "reviewed";
@@ -38,6 +40,8 @@ export interface StudyFilters {
   stage: "" | "in_progress" | "complete";
   review: "" | "needs_review" | "in_review" | "reviewed";
   sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+  assigned: "" | "me" | "unassigned";
+  report?: "" | "none" | "draft" | "signed";
 }
 
 export interface StudyCounts {
@@ -46,6 +50,9 @@ export interface StudyCounts {
   needs_review: number;
   in_review: number;
   reviewed: number;
+  mine: number;
+  unassigned: number;
+  report_draft: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -68,8 +75,43 @@ export interface StudyReport extends StudySummary {
   channels: string[];
   sample_times: [number, number][];
   annotations: Annotation[];
+  interpretation: Interpretation | null;
   generated_at: string;
   generated_by: string;
+}
+
+export type ReportSections = Record<"history" | "technique" | "findings" | "impression" | "correlation", string>;
+
+export interface Interpretation {
+  status: "draft" | "signed";
+  template: string | null;
+  sections: ReportSections;
+  rev: number;
+  created_by: string;
+  created_at: string | null;
+  updated_by: string;
+  updated_at: string | null;
+  signed_by: string | null;
+  signed_at: string | null;
+  hash: string | null;
+  integrity: "verified" | "mismatch" | null;
+  addenda: { id: string; text: string; author: string; created_at: string | null }[];
+}
+
+export interface InterpretationState {
+  report: Interpretation | null;
+  can_edit: boolean;
+}
+
+export interface ReportTemplate {
+  id?: string;
+  name: string;
+  sections: ReportSections;
+}
+
+export interface ReportTemplates {
+  sections: { key: keyof ReportSections; label: string }[];
+  items: ReportTemplate[];
 }
 
 export interface Annotation {
@@ -84,6 +126,48 @@ export interface Annotation {
   updated_at: string | null;
   writeback_state: "pending" | "written" | "failed" | "disabled";
   editable: boolean;
+}
+
+export interface Spectrum {
+  start: number;
+  duration: number;
+  freqs: number[];
+  bands: Record<string, [number, number]>;
+  channels: { label: string; psd: number[]; band_power: Record<string, number>; relative: Record<string, number>; peak_hz: number | null }[];
+}
+
+export interface ScalpMap {
+  mode: "voltage" | "power";
+  unit: string;
+  band: string | null;
+  t: number | null;
+  start: number | null;
+  duration: number | null;
+  electrodes: { name: string; label: string; value: number }[];
+}
+
+export interface DetectionRun {
+  status: "running" | "done" | "failed";
+  progress: number;
+  version: number;
+  seconds_analyzed: number;
+  started_by: string;
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+}
+
+export interface Detection {
+  id: string;
+  kind: "spike" | "seizure";
+  onset: number;
+  duration: number;
+  channels: string[];
+  score: number;
+  status: "candidate" | "confirmed" | "dismissed";
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  annotation_id: string | null;
 }
 
 /** One line of a montage, by channel name: minus null = as recorded, "AVG" = common average. */
@@ -221,6 +305,34 @@ export const api = {
   /** URL of an EDF+ export; a plain link, so the browser streams the download. */
   exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>
     `/api/studies/${encodeURIComponent(id)}/export.edf?${qs({ start: o.start.toFixed(3), duration: o.duration.toFixed(3), anonymize: o.anonymize, comments: o.comments })}`,
+  spectrum: (id: string, p: { start: number; duration: number; montage: string; notch: number | null }) =>
+    request<Spectrum>("GET", `/api/studies/${encodeURIComponent(id)}/spectrum?${qs({ ...p, start: p.start.toFixed(3), duration: p.duration.toFixed(3) })}`),
+  scalpMap: (
+    id: string,
+    p: { mode: "voltage" | "power"; t?: number; start?: number; duration?: number; band?: string; lff: number | null; hff: number | null; notch: number | null },
+  ) => request<ScalpMap>("GET", `/api/studies/${encodeURIComponent(id)}/map?${qs(p)}`),
+  detections: (id: string, background = false) =>
+    request<{ run: DetectionRun | null; items: Detection[] }>("GET", `/api/studies/${encodeURIComponent(id)}/detections`, undefined, { background }),
+  runDetections: (id: string) => request<DetectionRun>("POST", `/api/studies/${encodeURIComponent(id)}/detections/run`),
+  reviewDetection: (id: string, status: Detection["status"]) =>
+    request<{ detection: Detection; annotation: Annotation | null; warning: string | null }>("PUT", `/api/detections/${encodeURIComponent(id)}`, { status }),
+  interpretation: (id: string, background = false) =>
+    request<InterpretationState>("GET", `/api/studies/${encodeURIComponent(id)}/interpretation`, undefined, { background }),
+  saveInterpretation: (id: string, b: { sections: ReportSections; template?: string; base_rev: number | null }) =>
+    request<InterpretationState>("PUT", `/api/studies/${encodeURIComponent(id)}/interpretation`, b),
+  discardInterpretation: (id: string, rev: number) =>
+    request<InterpretationState>("DELETE", `/api/studies/${encodeURIComponent(id)}/interpretation?${qs({ base_rev: rev })}`),
+  signInterpretation: (id: string, rev: number) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/sign`, { rev }),
+  addAddendum: (id: string, text: string) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/addenda`, { text }),
+  reportTemplates: () => request<ReportTemplates>("GET", "/api/report-templates"),
+  saveReportTemplates: (items: ReportTemplate[]) =>
+    request<ReportTemplates>("PUT", "/api/admin/report-templates", { items: items.map(({ name, sections }) => ({ name, sections })) }),
+  snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
+    request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
+  readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
+  assign: (id: string, reader: string | null) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/assign`, { reader }),
   setReview: (id: string, state: ReviewState) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/review`, { state }),
   study: (id: string) => request<StudyDetail>("GET", `/api/studies/${encodeURIComponent(id)}`),
   trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),
