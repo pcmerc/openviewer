@@ -211,26 +211,52 @@ def test_groups_claim_and_jwks(app_env, monkeypatch):
     assert calls == ["https://auth-lambda.example.org/jwks.json"]
 
 
-def test_jwt_without_mfa_needs_authenticator(jwt_client):
-    from .conftest import complete_mfa
-
+def test_jwt_without_mfa_optional_policy(jwt_client):
     c = jwt_client
     state, nonce = start(c)
     assert exchange(c, mint(nonce, amr=["pwd"]), state).status_code == 200
     me = c.get("/api/me").json()
-    assert me["mfa"] == {"required": True, "method": None, "enrolled": False, "recovery_left": 0}
+    assert me["mfa"]["required"] is False and me["mfa"]["policy"] == "optional" and me["mfa"]["method"] is None
+    assert c.get("/api/studies").status_code == 200
+
+
+def test_jwt_without_mfa_needs_authenticator(jwt_client, monkeypatch):
+    from .conftest import complete_mfa, server_policy
+
+    server_policy(monkeypatch, "required")
+    c = jwt_client
+    state, nonce = start(c)
+    assert exchange(c, mint(nonce, amr=["pwd"]), state).status_code == 200
+    me = c.get("/api/me").json()
+    assert me["mfa"] == {"required": True, "method": None, "enrolled": False, "recovery_left": 0,
+                         "policy": "required", "mandatory": True}
     r = c.get("/api/studies")
     assert r.status_code == 403 and r.json()["detail"] == "mfa_required"
     complete_mfa(c)
     assert c.get("/api/studies").status_code == 200
 
 
-def test_bearer_custom_jwt(jwt_client):
+def test_bearer_custom_jwt(jwt_client, monkeypatch):
+    from .conftest import server_policy
+
     c = jwt_client
     c.cookies.clear()
     r = c.get("/api/studies", headers={"Authorization": f"Bearer {mint(amr=['mfa'])}"})
     assert r.status_code == 200 and [s["location"]["id"] for s in r.json()["items"]] == ["icu"]
-    # Without proof of MFA a token is refused for readers, and keeps only the dev role.
+    # Optional policy: a token without MFA works for someone with no authenticator...
+    assert c.get("/api/studies", headers={"Authorization": f"Bearer {mint()}"}).status_code == 200
+    # ...but not for someone who turned one on (a token can't carry OpenViewer's code).
+    import app.db as dbmod
+    from app.models import UserMfa
+
+    with dbmod.session_factory()() as s:
+        s.add(UserMfa(sub="lambda-user-9", secret_enc="v1:x", enabled=True, recovery_hashes=[]))
+        s.commit()
+    r = c.get("/api/studies", headers={"Authorization": f"Bearer {mint(sub='lambda-user-9')}"})
+    assert r.status_code == 401 and "multi-factor" in r.json()["detail"]
+    assert c.get("/api/studies", headers={"Authorization": f"Bearer {mint(sub='lambda-user-9', amr=['mfa'])}"}).status_code == 200
+    # ...but where a second factor is required it is refused for readers, and keeps only the dev role.
+    server_policy(monkeypatch, "required")
     r = c.get("/api/studies", headers={"Authorization": f"Bearer {mint()}"})
     assert r.status_code == 401 and "multi-factor" in r.json()["detail"]
     r = c.get("/api/me", headers={"Authorization": f"Bearer {mint(groups=('ov-dev', 'ov-user', 'eeg-icu'))}"})
@@ -249,6 +275,7 @@ def test_bearer_custom_jwt(jwt_client):
         ({"OV_ENVIRONMENT": "production", "OV_PUBLIC_BASE_URL": "https://a", "OV_MFA_SECRET_KEY": ""}, "OV_MFA_SECRET_KEY must be set"),
         ({"OV_MFA_SECRET_KEY": "dG9vIHNob3J0"}, "exactly 32 bytes"),
         ({"OV_MFA_SECRET_KEY": "!!!"}, "32 bytes|base64"),
+        ({"OV_MFA_POLICY": "sometimes"}, "OV_MFA_POLICY"),
     ],
 )
 def test_config_guards(monkeypatch, env, msg):

@@ -27,14 +27,14 @@ from typing import Callable
 
 import jwt
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import get_db
 from .locations import Location
 from .mfa import token_proves_mfa
-from .models import KnownUser, UserSession
+from .models import KnownUser, SiteSetting, UserMfa, UserSession
 
 ROLE_ADMIN, ROLE_DEV, ROLE_USER = "admin", "dev", "user"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -207,12 +207,9 @@ class Principal:
     session_hash: str = ""
     ip: str = ""
     auth_method: str = ""
-    mfa: str = ""  # "" while the session still needs its second factor
+    mfa: str = ""  # how the second factor was shown (idp, totp, recovery), or "" / "none"
+    mfa_pending: bool = False  # signed in, but only the second-factor step is open
     extra: dict = field(default_factory=dict)
-
-    @property
-    def mfa_pending(self) -> bool:
-        return not self.via_bearer and not self.mfa
 
     @property
     def display(self) -> str:
@@ -239,6 +236,36 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
+# ------------------------------------------------------------------ MFA policy
+
+MFA_POLICY_KEY = "mfa_policy"
+MFA_DONE = frozenset({"idp", "totp", "recovery"})
+
+
+def mfa_policy(db: Session, settings: Settings) -> str:
+    """The site's MFA policy: an administrator's choice, else OV_MFA_POLICY."""
+    row = db.get(SiteSetting, MFA_POLICY_KEY)
+    value = row.value.get("policy") if row is not None and isinstance(row.value, dict) else None
+    return value if value in ("off", "optional", "admins", "required") else settings.mfa_policy
+
+
+def mfa_mandatory(policy: str, roles: set[str]) -> bool:
+    """Whether the policy itself requires a second factor of someone with these roles."""
+    return policy == "required" or (policy == "admins" and ROLE_ADMIN in roles)
+
+
+def has_authenticator(db: Session, sub: str) -> bool:
+    return bool(db.scalar(select(UserMfa.enabled).where(UserMfa.sub == sub)))
+
+
+def mfa_needed(db: Session, settings: Settings, sub: str, roles: set[str]) -> bool:
+    """Whether this person must show a second factor to use the app."""
+    policy = mfa_policy(db, settings)
+    if policy == "off":
+        return False
+    return mfa_mandatory(policy, roles) or has_authenticator(db, sub)
+
+
 # ------------------------------------------------------------------ sessions
 
 
@@ -250,9 +277,11 @@ def create_session(
     db: Session, settings: Settings, sub: str, username: str, email: str, groups: list[str], auth_method: str = "cognito",
     mfa: str = "",
 ) -> tuple[str, UserSession]:
-    """A new browser session. Without ``mfa`` it can only complete the second factor."""
+    """A new browser session. Without ``mfa`` it can only complete the second factor, if one is needed."""
     token = secrets.token_urlsafe(32)
     now = utcnow()
+    if mfa not in MFA_DONE:
+        mfa = "" if mfa_needed(db, settings, sub, roles_for(groups, settings)) else "none"
     sess = UserSession(
         id_hash=sha256_hex(token),
         csrf_token=secrets.token_urlsafe(32),
@@ -293,7 +322,7 @@ def upgrade_session(db: Session, sess: UserSession, mfa: str) -> str:
     return token
 
 
-def _principal_from_session(sess: UserSession, settings: Settings, ip: str) -> Principal:
+def _principal_from_session(sess: UserSession, settings: Settings, ip: str, pending: bool) -> Principal:
     return Principal(
         sub=sess.sub,
         username=sess.username,
@@ -305,6 +334,7 @@ def _principal_from_session(sess: UserSession, settings: Settings, ip: str) -> P
         ip=ip,
         auth_method=sess.auth_method,
         mfa=sess.mfa or "",
+        mfa_pending=pending,
     )
 
 
@@ -334,15 +364,17 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
         except TokenError:
             raise HTTPException(401, "invalid token") from None
         roles = roles_for(groups, settings)
-        if not proves_mfa(claims, settings):
-            # Without proof of a multi-factor sign-in a token keeps only the dev
+        proven = proves_mfa(claims, settings)
+        if not proven and roles and mfa_needed(db, settings, claims["sub"], roles):
+            # A token can't carry an OpenViewer code, so where a second factor is
+            # needed it must show a multi-factor sign-in, or it keeps only the dev
             # role (system status, no patient data).
             roles &= {ROLE_DEV}
             if not roles:
                 raise HTTPException(401, "token does not show a multi-factor sign-in")
         return Principal(
             sub=claims["sub"], username=username, email=email, groups=groups,
-            roles=roles, via_bearer=True, ip=ip, auth_method=method, mfa="idp" if proves_mfa(claims, settings) else "none",
+            roles=roles, via_bearer=True, ip=ip, auth_method=method, mfa="idp" if proven else "none",
         )
     token = request.cookies.get(session_cookie_name(settings))
     if not token or len(token) > 200:
@@ -352,9 +384,12 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
         return None
     now = utcnow()
     idle = timedelta(minutes=settings.session_idle_timeout_minutes)
-    pending_for = timedelta(minutes=settings.mfa_pending_minutes)
-    if (aware(sess.expires_at) <= now or aware(sess.last_seen) + idle <= now
-            or (not sess.mfa and aware(sess.created_at) + pending_for <= now)):
+    # Checked on every request, so a stricter policy, or an authenticator turned
+    # on elsewhere, applies to sessions that are already open.
+    pending = sess.mfa not in MFA_DONE and mfa_needed(db, settings, sess.sub, roles_for(list(sess.groups or []), settings))
+    # A sign-in that stopped at the second factor is good for a few minutes only.
+    abandoned = pending and not sess.mfa and aware(sess.created_at) + timedelta(minutes=settings.mfa_pending_minutes) <= now
+    if aware(sess.expires_at) <= now or aware(sess.last_seen) + idle <= now or abandoned:
         db.delete(sess)
         db.commit()
         return None
@@ -362,7 +397,7 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
     if request.headers.get("x-ov-background") != "1" and now - aware(sess.last_seen) > timedelta(seconds=15):
         sess.last_seen = now
         db.commit()
-    return _principal_from_session(sess, settings, ip)
+    return _principal_from_session(sess, settings, ip, pending)
 
 
 def session_principal(request: Request, principal: Principal | None = Depends(optional_principal)) -> Principal:

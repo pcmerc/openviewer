@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..auth import (
+    MFA_DONE,
     Principal,
     TokenError,
     aware,
@@ -24,6 +25,8 @@ from ..auth import (
     create_session,
     custom_identity,
     extract_groups,
+    mfa_mandatory,
+    mfa_policy,
     optional_principal,
     pkce_challenge,
     proves_mfa,
@@ -180,8 +183,8 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "",
         resp.delete_cookie(state_cookie_name(s), path="/")
         return resp
     mfa = "idp" if proves_mfa(claims, s) else ""
-    token, _ = create_session(db, s, claims["sub"], username, email, groups, mfa=mfa)
-    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"mfa": mfa or "pending"})
+    token, sess = create_session(db, s, claims["sub"], username, email, groups, mfa=mfa)
+    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"mfa": _mfa_state(sess.mfa)})
     resp = RedirectResponse(req.return_to, status_code=302)
     resp.delete_cookie(state_cookie_name(s), path="/")
     _set_session_cookie(resp, token)
@@ -266,12 +269,17 @@ def jwt_exchange(body: JwtExchange, request: Request, db: Session = Depends(get_
     if not roles_for(groups, s):
         return fail("no_role", 403, sub=claims["sub"], detail="no_role")
     mfa = "idp" if proves_mfa(claims, s) else ""
-    token, _ = create_session(db, s, claims["sub"], username, email, groups, auth_method="jwt", mfa=mfa)
-    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"method": "jwt", "mfa": mfa or "pending"})
+    token, sess = create_session(db, s, claims["sub"], username, email, groups, auth_method="jwt", mfa=mfa)
+    audit.record(claims["sub"], "auth.login", actor_name=username, ip=ip, detail={"method": "jwt", "mfa": _mfa_state(sess.mfa)})
     resp = JSONResponse({"return_to": req.return_to})
     resp.delete_cookie(state_cookie_name(s), path="/")
     _set_session_cookie(resp, token)
     return resp
+
+
+def _mfa_state(mfa: str) -> str:
+    """For the audit log: how the session's second factor stands at sign-in."""
+    return {"": "pending", "none": "not_needed"}.get(mfa, mfa)
 
 
 class DevLogin(BaseModel):
@@ -285,9 +293,10 @@ def dev_login(body: DevLogin, request: Request, db: Session = Depends(get_db)):
     if not _dev_login_available():
         raise HTTPException(404)
     sub = f"dev:{body.username}"
-    token, _ = create_session(db, s, sub, body.username, "", sorted(set(body.groups)), auth_method="dev")
-    # Development sign-in proves nothing: it always continues with OpenViewer's authenticator code.
-    audit.record(sub, "auth.login", actor_name=body.username, ip=client_ip(request), detail={"mode": "dev", "mfa": "pending"})
+    # Development sign-in proves nothing: where a second factor is needed, OpenViewer's authenticator code follows.
+    token, sess = create_session(db, s, sub, body.username, "", sorted(set(body.groups)), auth_method="dev")
+    audit.record(sub, "auth.login", actor_name=body.username, ip=client_ip(request),
+                 detail={"mode": "dev", "mfa": _mfa_state(sess.mfa)})
     resp = Response(status_code=204)
     _set_session_cookie(resp, token)
     return resp
@@ -319,8 +328,10 @@ def logout(request: Request, p: Principal | None = Depends(optional_principal), 
 
 @router.get("/api/me")
 def me(p: Principal = Depends(session_principal), db: Session = Depends(get_db)):
-    """Who is signed in. ``mfa.required`` means only the second-factor step is open yet."""
+    """Who is signed in. ``mfa.required`` means only the second-factor step is open yet;
+    ``mfa.mandatory`` that the site policy doesn't let this person turn it off."""
     row = None if p.via_bearer else db.get(UserMfa, p.sub)
+    policy = mfa_policy(db, get_settings())
     return {
         "sub": p.sub,
         "name": p.display,
@@ -331,7 +342,9 @@ def me(p: Principal = Depends(session_principal), db: Session = Depends(get_db))
         "idle_timeout_minutes": get_settings().session_idle_timeout_minutes,
         "mfa": {
             "required": p.mfa_pending,
-            "method": p.mfa or None,  # idp | totp | recovery | none (bearer without proof)
+            "method": p.mfa if p.mfa in MFA_DONE else None,  # idp | totp | recovery
+            "policy": policy,  # off | optional | admins | required
+            "mandatory": mfa_mandatory(policy, p.roles),
             "enrolled": bool(row and row.enabled),
             "recovery_left": len(row.recovery_hashes or []) if row and row.enabled else 0,
         },

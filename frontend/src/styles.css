@@ -561,3 +561,15 @@ a.btn.disabled { opacity: .5; cursor: not-allowed; }
 .mfa-renew { display: flex; align-items: center; gap: 10px; }
 .mfa-renew-form { flex-direction: column; align-items: stretch !important; gap: 10px; }
 .mfa-renew-form .mfa-code .input { max-width: 180px; flex: none; }
+.mfa-continue { height: 42px; }
+.mfa-inline { max-width: 440px; display: flex; flex-direction: column; gap: 12px; }
+.mfa-inline p { margin: 0; color: var(--text-2); font-size: 13px; }
+.mfa-inline .mfa-qr { justify-content: flex-start; }
+.mfa-policy { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.mfa-policy-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+.mfa-policy-opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; font-size: 13px; }
+.mfa-policy-opt.on { border-color: var(--accent); background: var(--accent-soft); }
+.mfa-policy-opt input { margin-top: 3px; }
+.mfa-policy-opt span { display: flex; flex-direction: column; gap: 2px; }
+.mfa-policy-opt small { color: var(--text-2); font-size: 12px; line-height: 1.35; }
+.mfa-policy-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }

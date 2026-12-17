@@ -108,6 +108,14 @@ def mfa_clock(monkeypatch):
     return clock
 
 
+def server_policy(monkeypatch, policy):
+    """Set OV_MFA_POLICY (the policy used until an administrator chooses one)."""
+    from app.config import get_settings
+
+    monkeypatch.setenv("OV_MFA_POLICY", policy)
+    get_settings.cache_clear()
+
+
 def totp_secret(sub):
     """The authenticator secret the app stored for ``sub`` (what the person's phone holds)."""
     import app.db as dbmod
