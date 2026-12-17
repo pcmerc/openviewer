@@ -19,6 +19,7 @@ from .. import audit
 from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles
 from ..db import get_db
 from ..models import InterpretationReport, Study
+from ..notify import notify
 from .studies import _locations, eligible_readers, load_study, study_summary
 
 router = APIRouter(prefix="/api")
@@ -115,6 +116,8 @@ def bulk_assign(body: BulkAssignIn, request: Request, p: Principal = Depends(req
                 continue
         before = study.assigned_name or None
         if body.reader:
+            if target.sub != study.assigned_sub:
+                notify(db, [target.sub], "assigned", study.id, actor_sub=p.sub, actor_name=p.display)
             study.assigned_sub, study.assigned_name = target.sub, target.name
             study.assigned_by_name, study.assigned_at = p.display, now
         else:

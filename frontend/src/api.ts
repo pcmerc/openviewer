@@ -93,6 +93,16 @@ export interface StudyFilters {
   patient?: string; // exact MRN: one patient's studies
 }
 
+export interface AppNotification {
+  id: string;
+  kind: "assigned" | "mention" | "signed";
+  at: string;
+  read: boolean;
+  actor: string;
+  onset: number | null; // seconds into the recording, for a mention whose comment still exists
+  study: { id: string; patient_name: string; patient_id: string; test_date: string; location: string };
+}
+
 export interface Dashboard {
   counts: Partial<{ my_queue: number; unassigned: number; my_drafts: number; awaiting_signature: number; in_review: number; signed_7d: number }>;
   turnaround_hours: number | null; // median, arrival to signed report, last 30 days
@@ -420,6 +430,9 @@ export const api = {
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
+  notifications: () => request<{ items: AppNotification[]; unread: number }>("GET", "/api/notifications"),
+  unreadNotifications: () => request<{ unread: number }>("GET", "/api/notifications/unread", undefined, { background: true }),
+  markNotificationsRead: (ids: string[] | null) => request<{ unread: number }>("POST", "/api/notifications/read", { ids }),
   dashboard: (background = false) => request<Dashboard>("GET", "/api/dashboard", undefined, { background }),
   allReaders: () => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", "/api/readers"),
   bulkAssign: (studies: string[], reader: string | null) =>

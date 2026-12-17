@@ -1,6 +1,7 @@
 import { Activity, LayoutList, LogOut, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, onMfaRequired, onUnauthorized, setCsrfToken, type Me } from "./api";
+import Notifications from "./components/Notifications";
 import { initials, ToastProvider } from "./components/ui";
 import Admin from "./pages/Admin";
 import Report from "./pages/Report";
@@ -139,6 +140,7 @@ function Shell({ me, onLogout, onAccountChange }: { me: Me; onLogout: () => void
           </button>
         </nav>
         <div className="spacer" />
+        <Notifications />
         <div className="user-chip">
           <div>
             <div className="name">{me.name}</div>

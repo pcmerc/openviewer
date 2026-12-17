@@ -296,6 +296,26 @@ class SiteSetting(Base):
     updated_by: Mapped[str] = mapped_column(String(200), default="")
 
 
+class Notification(Base):
+    """An in-app notice for one person: a study assigned to them, an @mention in
+    a comment, or a signed report on a study they worked on.
+
+    Holds only ids and the actor's name. The study's details are looked up when
+    the list is read, and only for studies the person can still access.
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_sub: Mapped[str] = mapped_column(String(200), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AuditEvent(Base):
     """Append-only access log (HIPAA §164.312(b)). Never updated or deleted by the app."""
 
