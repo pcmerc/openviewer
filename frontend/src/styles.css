@@ -584,3 +584,71 @@ a.docs-name:hover { text-decoration: underline; }
 .mfa-policy-opt span { display: flex; flex-direction: column; gap: 2px; }
 .mfa-policy-opt small { color: var(--text-2); font-size: 12px; line-height: 1.35; }
 .mfa-policy-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+
+/* ---------- keyboard shortcuts ---------- */
+.modal.shortcuts { width: 760px; }
+.shortcuts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px 28px; }
+.shortcuts-grid h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
+.shortcuts-grid p { margin: 0 0 8px; font-size: 12.5px; }
+.shortcuts-grid dl { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.shortcuts-grid dl > div { display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: baseline; font-size: 13px; }
+.shortcuts-grid dd { margin: 0; color: var(--text-2); }
+.shortcuts-grid kbd { color: var(--text); white-space: nowrap; }
+.jump-select select { max-width: 120px; text-overflow: ellipsis; }
+
+/* Study list: overview, patient view, saved filters, bulk selection */
+.btn.ghost.on { color: var(--accent-2); background: var(--accent-soft); }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent-2); font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.linkish:hover { text-decoration: underline; }
+.dash { display: flex; flex-direction: column; gap: 8px; }
+.dash-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; }
+.dash-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.dash-tile:hover { border-color: var(--border-2); }
+.dash-tile.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.dash-tile.static { cursor: default; }
+.dash-tile .v { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+.dash-tile .k { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.dash-foot { display: flex; gap: 16px; flex-wrap: wrap; }
+.workload { width: 100%; border-collapse: collapse; font-size: 12px; }
+.workload th { text-align: left; font-weight: 550; color: var(--text-3); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.workload td { padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.workload tr.me td:first-child { font-weight: 600; }
+.workload td.tnum { white-space: nowrap; }
+.bar-cell { display: inline-block; width: 60px; height: 6px; border-radius: 3px; background: var(--border); margin-right: 8px; vertical-align: middle; overflow: hidden; }
+.bar-cell span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.patient-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius); background: var(--accent-soft); color: var(--text); }
+.patient-card .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.patient-card .sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+.chips.saved { align-items: center; }
+.chips.saved .chip { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px 0 11px; }
+.chip-btn, .chip-x { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.chip-x { display: inline-flex; padding: 3px; border-radius: 99px; opacity: .6; }
+.chip-x:hover { opacity: 1; background: var(--border); }
+.chip.dashed { border-style: dashed; }
+.save-filter { display: inline-flex; gap: 6px; }
+.check-all { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.study-row.checkable { grid-template-columns: 16px 38px 1fr auto; }
+.row-check { margin: 0; cursor: pointer; }
+.study-row.checked { background: var(--accent-soft); }
+.bulk-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; }
+
+/* Notifications */
+.notif { position: relative; }
+.notif .btn.icon { position: relative; }
+.notif-badge { position: absolute; top: 2px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--danger, #e5484d); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+.notif-panel { width: 380px; max-width: calc(100vw - 24px); }
+.notif-list { max-height: min(480px, 70vh); overflow: auto; padding: 4px; }
+.notif-empty { padding: 14px 12px; font-size: 12.5px; line-height: 1.5; }
+.notif-item { display: grid; grid-template-columns: 28px 1fr 8px; gap: 10px; align-items: start; width: 100%; padding: 10px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-2); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.notif-item:hover { background: var(--surface-2); }
+.notif-item.unread { color: var(--text); }
+.notif-item b { font-weight: 600; }
+.notif-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.notif-meta { font-size: 11.5px; }
+.notif-icon { width: 28px; height: 28px; border-radius: 99px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-2); }
+.notif-icon.signed { background: rgba(60, 207, 145, .14); color: #3ccf91; }
+.notif-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--accent); margin-top: 6px; }
+.mention-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 12px; }
+.mention-list button { border: 1px solid var(--border-2); background: var(--surface); color: var(--text-2); border-radius: 99px; padding: 3px 9px; font: inherit; cursor: pointer; }
+.mention-list button.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-2); }
+.mention-list .faint { margin-left: 4px; }

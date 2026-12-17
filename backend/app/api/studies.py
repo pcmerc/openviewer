@@ -29,6 +29,7 @@ from ..formats import FormatError, Recording, open_recording
 from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, InterpretationReport, KnownUser, Study, StudyPresence
+from ..notify import mentioned, notify
 from ..reporting import addenda_for, interpretation_out
 from ..writeback import WritebackError, display_text, write_annotations
 from .montages import current_categories, find_montage, montage_out, visible_montages
@@ -139,6 +140,7 @@ def list_studies(
     sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
     assigned: Literal["", "me", "unassigned"] = "",
     report: Literal["", "none", "draft", "signed"] = "",
+    patient: str = Query("", max_length=100),  # exact MRN: one patient's studies
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -153,6 +155,12 @@ def list_studies(
     stmt = select(Study).where(Study.location_id.in_(list(locs)))
     if not include_missing:
         stmt = stmt.where(Study.status != "missing")
+    # How many studies each patient (by MRN) has here, for the "N EEGs" link on each row.
+    per_patient: dict[str, int] = {}
+    for mrn in db.scalars(stmt.with_only_columns(Study.patient_id).where(Study.patient_id != "")):
+        per_patient[mrn] = per_patient.get(mrn, 0) + 1
+    if patient:
+        stmt = stmt.where(Study.patient_id == patient.strip())
     if q:
         like = f"%{q.replace('%', '').replace('_', '')}%"
         stmt = stmt.where(or_(Study.patient_name.ilike(like), Study.patient_id.ilike(like), Study.test_date.ilike(like)))
@@ -194,7 +202,7 @@ def list_studies(
     audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
     page = rows[offset: offset + limit]
     return {
-        "items": [study_summary(s, locs[s.location_id]) for s in page],
+        "items": [{**study_summary(s, locs[s.location_id]), "patient_studies": per_patient.get(s.patient_id, 1)} for s in page],
         "total": len(rows),
         "locations": all_locations,
         "counts": counts,
@@ -261,6 +269,8 @@ def assign_study(
         target = next((u for u in eligible_readers(db, loc) if u.sub == body.reader), None)
         if target is None:
             raise HTTPException(422, "that reader cannot see this study")
+        if target.sub != study.assigned_sub:
+            notify(db, [target.sub], "assigned", study.id, actor_sub=p.sub, actor_name=p.display)
         study.assigned_sub, study.assigned_name = target.sub, target.name
         study.assigned_by_name, study.assigned_at = p.display, datetime.now(timezone.utc)
     else:
@@ -655,6 +665,10 @@ def create_annotation(
         category=body.category, text=text, created_by=p.sub, author_name=p.display, updated_by=p.sub,
     )
     db.add(a)
+    db.flush()
+    if "@" in text:
+        notify(db, mentioned(text, eligible_readers(db, loc)), "mention", study.id,
+               actor_sub=p.sub, actor_name=p.display, annotation_id=a.id)
     db.commit()
     _bump_rev(db, study.id)
     audit.record(p.sub, "annotation.create", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"annotation_id": a.id})
@@ -690,10 +704,16 @@ def update_annotation(
         a.duration = round(body.duration, 3)
     if body.category is not None:
         a.category = body.category
+    old_text = a.text
     if body.text is not None:
         a.text = sanitize_comment_text(body.text, get_settings().annotation_text_max)
     if not a.text and not a.category:
         raise HTTPException(422, "category or text is required")
+    if "@" in a.text and a.text != old_text:
+        readers = eligible_readers(db, loc)
+        # Only people newly named in this edit.
+        notify(db, mentioned(a.text, readers) - mentioned(old_text, readers), "mention", study.id,
+               actor_sub=p.sub, actor_name=p.display, annotation_id=a.id)
     a.updated_by = p.sub
     a.updated_at = datetime.now(timezone.utc)
     a.writeback_state = "pending"

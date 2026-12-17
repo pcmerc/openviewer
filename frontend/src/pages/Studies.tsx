@@ -1,8 +1,8 @@
-import { ArrowRight, Brain, CheckCircle2, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, MessageSquare, RefreshCw, Search, UserRound } from "lucide-react";
+import { ArrowRight, Bookmark, Brain, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, LayoutDashboard, MessageSquare, RefreshCw, Search, UserRound, Users, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type Annotation, type Me, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
+import { api, type Annotation, type Dashboard, type Me, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
-import { usePrefs } from "../prefs";
+import { usePrefs, type SavedFilter } from "../prefs";
 import { navigate } from "../router";
 import { fmtDuration, fmtHMS, recordingStartClock, relTime } from "../time";
 
@@ -41,6 +41,116 @@ export function ReviewBadge({ s }: { s: StudySummary }) {
   return null;
 }
 
+type View = Omit<SavedFilter, "name">;
+const NO_FILTERS: View = { location: "", stage: "", review: "", assigned: "", report: "" };
+
+const fmtHours = (h: number) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h * 10) / 10} h` : `${Math.round(h / 24)} d`);
+
+/** Reading-room overview: tiles that filter the list, plus team workload. Counts only; no patient details. */
+function DashboardStrip({ d, view, onView, onOpen }: { d: Dashboard; view: View; onView: (v: Partial<View>) => void; onOpen: (id: string) => void }) {
+  const [team, setTeam] = useState(false);
+  const c = d.counts;
+  const is = (v: Partial<View>) => Object.entries({ ...NO_FILTERS, ...v }).every(([k, x]) => view[k as keyof View] === x || k === "location");
+  const tiles: { k: string; n: number | undefined; v: Partial<View>; title: string }[] = [
+    { k: "My queue", n: c.my_queue, v: { assigned: "me", review: "needs_review" }, title: "Assigned to you, not reviewed yet" },
+    { k: "Unassigned", n: c.unassigned, v: { assigned: "unassigned", review: "needs_review" }, title: "Waiting for a reader: not assigned, not reviewed yet" },
+    { k: "My drafts", n: c.my_drafts, v: { assigned: "me", report: "draft" }, title: "Your studies with a report started but not signed" },
+    { k: "To sign", n: c.awaiting_signature, v: { report: "draft" }, title: "Reports started but not signed yet" },
+    { k: "Signed 7 d", n: c.signed_7d, v: { report: "signed" }, title: "Reports signed in the last 7 days (the filter shows all signed reports)" },
+  ];
+  return (
+    <div className="dash">
+      <div className="dash-tiles">
+        {tiles.map((t) => (
+          <button key={t.k} className={`dash-tile ${is(t.v) ? "on" : ""}`} title={t.title} onClick={() => onView(is(t.v) ? {} : t.v)}>
+            <span className="v tnum">{t.n ?? 0}</span>
+            <span className="k">{t.k}</span>
+          </button>
+        ))}
+        <div className="dash-tile static" title={d.turnaround_n ? `Median time from arrival to signed report, ${d.turnaround_n} report${d.turnaround_n === 1 ? "" : "s"} in the last 30 days` : "No reports signed in the last 30 days"}>
+          <span className="v tnum">{d.turnaround_hours !== null ? fmtHours(d.turnaround_hours) : "—"}</span>
+          <span className="k">Turnaround</span>
+        </div>
+      </div>
+      <div className="dash-foot">
+        {d.oldest_waiting && (
+          <button className="linkish" title="Open the study that has waited longest for review" onClick={() => onOpen(d.oldest_waiting!.id)}>
+            <Clock size={12} /> Oldest waiting {fmtHours(d.oldest_waiting.hours)}
+          </button>
+        )}
+        {d.workload.length > 0 && (
+          <button className="linkish" aria-expanded={team} onClick={() => setTeam((x) => !x)}>
+            {team ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <Users size={12} /> Team workload
+          </button>
+        )}
+      </div>
+      {team && (
+        <table className="workload">
+          <thead>
+            <tr><th>Reader</th><th title="Assigned, not reviewed yet">Open</th><th title="Reports signed in the last 30 days">Signed 30 d</th></tr>
+          </thead>
+          <tbody>
+            {d.workload.map((w) => {
+              const max = Math.max(1, ...d.workload.map((x) => x.open));
+              return (
+                <tr key={w.id} className={w.me ? "me" : ""}>
+                  <td>{w.name}{w.me ? " (me)" : ""}</td>
+                  <td className="tnum">
+                    <span className="bar-cell"><span style={{ width: `${(w.open / max) * 100}%` }} /></span>
+                    {w.open}
+                  </td>
+                  <td className="tnum">{w.signed_30d}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** Act on several checked studies at once. */
+function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: (updated: StudySummary[]) => void; onClear: () => void }) {
+  const toast = useToast();
+  const [readers, setReaders] = useState<{ id: string; name: string; me: boolean }[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.allReaders().then((r) => setReaders(r.items)).catch(() => setReaders([]));
+  }, []);
+  const run = async (reader: string | null) => {
+    setBusy(true);
+    try {
+      const r = await api.bulkAssign(ids, reader);
+      onDone(r.updated);
+      const who = reader ? readers?.find((x) => x.id === reader)?.name ?? "reader" : null;
+      const n = r.updated.length;
+      toast(`${n} ${n === 1 ? "study" : "studies"} ${who ? `assigned to ${who}` : "unassigned"}${r.skipped.length ? `; ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, r.skipped.length ? "warn" : undefined);
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const me = readers?.find((r) => r.me);
+  return (
+    <div className="bulk-bar" role="toolbar" aria-label="Selected studies">
+      <b>{ids.length} selected</b>
+      <select className="select sm" aria-label="Assign selected to" disabled={busy || !readers} value="" onChange={(e) => e.target.value && run(e.target.value)}>
+        <option value="">Assign to…</option>
+        {(readers ?? []).map((r) => (
+          <option key={r.id} value={r.id}>{r.name}{r.me ? " (me)" : ""}</option>
+        ))}
+      </select>
+      {me && <button className="btn sm" disabled={busy} onClick={() => run(me.id)}>Assign to me</button>}
+      <button className="btn sm ghost" disabled={busy} onClick={() => run(null)}>Unassign</button>
+      <span style={{ flex: 1 }} />
+      <button className="btn sm ghost icon" title="Clear selection" aria-label="Clear selection" onClick={onClear}><X size={14} /></button>
+    </div>
+  );
+}
+
 export default function Studies() {
   const [prefs, setPrefs] = usePrefs();
   const [q, setQ] = useState("");
@@ -58,6 +168,11 @@ export default function Studies() {
   const [err, setErr] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [patient, setPatient] = useState(""); // exact MRN: one patient's EEGs
+  const [dash, setDash] = useState<Dashboard | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [naming, setNaming] = useState<string | null>(null); // name for a new saved filter
+  const toast = useToast();
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(q), 250);
@@ -73,15 +188,17 @@ export default function Studies() {
     const load = (background: boolean) => {
       setRefreshing(true);
       api
-        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF }, background)
+        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF, patient }, background)
         .then((d) => {
           if (!alive) return;
           setData(d);
           setErr("");
           setSel((cur) => (cur && d.items.some((i) => i.id === cur) ? cur : d.items[0]?.id ?? null));
+          setChecked((cur) => (cur.size ? new Set(d.items.filter((i) => cur.has(i.id)).map((i) => i.id)) : cur));
         })
         .catch((e) => alive && setErr(e.message))
         .finally(() => alive && setRefreshing(false));
+      api.dashboard(background).then((d) => alive && setDash(d)).catch(() => {});
     };
     load(false);
     const iv = setInterval(() => load(true), 15_000); // pick up new and growing studies
@@ -89,11 +206,46 @@ export default function Studies() {
       alive = false;
       clearInterval(iv);
     };
-  }, [debounced, loc, stage, review, sort, assigned, reportF, reloadKey]);
+  }, [debounced, loc, stage, review, sort, assigned, reportF, patient, reloadKey]);
 
   const selected = data?.items.find((i) => i.id === sel) ?? null;
   const counts = data?.counts ?? {};
-  const filtered = !!(debounced || stage || review || assigned || reportF);
+  const filtered = !!(debounced || stage || review || assigned || reportF || patient);
+  const view: View = { location: loc, stage, review, assigned, report: reportF };
+  const applyView = (v: Partial<View>) => {
+    const f = { ...NO_FILTERS, ...v };
+    setLoc(f.location);
+    setStage(f.stage);
+    setReview(f.review);
+    setAssigned(f.assigned);
+    setReportF(f.report);
+    setPatient("");
+    setQ("");
+    setChecked(new Set());
+  };
+  const sameView = (a: View, b: View) => (Object.keys(NO_FILTERS) as (keyof View)[]).every((k) => a[k] === b[k]);
+  const viewIsSet = !sameView(view, NO_FILTERS);
+  const saveView = (name: string) => {
+    const n = name.trim().slice(0, 40);
+    if (!n) return;
+    setPrefs({ savedFilters: [...prefs.savedFilters.filter((f) => f.name !== n), { name: n, ...view }].slice(-12) });
+    setNaming(null);
+    toast(`Saved filter "${n}"`);
+  };
+  // One patient's EEGs, across locations you can see, oldest filters cleared.
+  const showPatient = (mrn: string) => {
+    applyView({});
+    setPatient(mrn);
+  };
+  const patientRows = patient ? data?.items ?? [] : [];
+  const toggleCheck = (id: string) =>
+    setChecked((cur) => {
+      const n = new Set(cur);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const allChecked = !!data?.items.length && data.items.every((i) => checked.has(i.id));
   // Show the change at once, then reload so counts and the review filter catch up.
   const replace = (s: StudySummary) => {
     setData((d) => d && { ...d, items: d.items.map((x) => (x.id === s.id ? s : x)) });
@@ -109,7 +261,50 @@ export default function Studies() {
             {data && <span className="badge">{data.items.length}</span>}
             <span className="spacer" />
             {refreshing && <RefreshCw size={14} className="spin faint" />}
+            <button
+              className={`btn sm ghost icon ${prefs.showDashboard ? "on" : ""}`}
+              title={prefs.showDashboard ? "Hide overview" : "Show overview"}
+              aria-label="Toggle overview"
+              aria-pressed={prefs.showDashboard}
+              onClick={() => setPrefs({ showDashboard: !prefs.showDashboard })}
+            >
+              <LayoutDashboard size={15} />
+            </button>
           </h2>
+          {prefs.showDashboard && dash && <DashboardStrip d={dash} view={view} onView={applyView} onOpen={(id) => { applyView({}); setSel(id); }} />}
+          {patient && (
+            <div className="patient-card">
+              <UserRound size={16} />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="title">{patientRows[0] ? maskName(patientRows[0].patient_name, prefs.showPatientNames) : "Patient"}</div>
+                <div className="sub">
+                  MRN <span className="mono">{patient}</span> · {patientRows.length} EEG{patientRows.length === 1 ? "" : "s"} you can see
+                </div>
+              </div>
+              <button className="btn sm ghost icon" title="Back to all studies" aria-label="Back to all studies" onClick={() => setPatient("")}><X size={14} /></button>
+            </div>
+          )}
+          {(prefs.savedFilters.length > 0 || viewIsSet) && !patient && (
+            <div className="chips saved">
+              <Bookmark size={13} className="faint" />
+              {prefs.savedFilters.map((f) => (
+                <span key={f.name} className={`chip ${sameView(f, view) ? "on" : ""}`}>
+                  <button className="chip-btn" onClick={() => applyView(sameView(f, view) ? {} : f)}>{f.name}</button>
+                  <button className="chip-x" title={`Delete saved filter "${f.name}"`} aria-label={`Delete saved filter ${f.name}`} onClick={() => setPrefs({ savedFilters: prefs.savedFilters.filter((x) => x.name !== f.name) })}><X size={11} /></button>
+                </span>
+              ))}
+              {viewIsSet && !prefs.savedFilters.some((f) => sameView(f, view)) && (
+                naming === null ? (
+                  <button className="chip dashed" title="Save these filters (not the search text) in this browser" onClick={() => setNaming("")}>+ Save filters</button>
+                ) : (
+                  <form className="save-filter" onSubmit={(e) => { e.preventDefault(); saveView(naming); }}>
+                    <input className="input sm" autoFocus placeholder="Name" maxLength={40} value={naming} onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setNaming(null)} aria-label="Saved filter name" />
+                    <button className="btn sm" type="submit" disabled={!naming.trim()}>Save</button>
+                  </form>
+                )
+              )}
+            </div>
+          )}
           <div className="search">
             <Search size={16} />
             <input
@@ -166,6 +361,12 @@ export default function Studies() {
               ))
             ) : null}
             <span style={{ flex: 1 }} />
+            {canReview && !!data?.items.length && (
+              <label className="check-all" title="Select every study shown">
+                <input type="checkbox" checked={allChecked} onChange={() => setChecked(allChecked ? new Set() : new Set(data!.items.map((i) => i.id)))} />
+                All
+              </label>
+            )}
             <select className="select sm" aria-label="Sort studies" value={sort} onChange={(e) => setPrefs({ studySort: e.target.value as StudyFilters["sort"] })}>
               {SORTS.map(([v, label]) => (
                 <option key={v} value={v}>{label}</option>
@@ -190,18 +391,41 @@ export default function Studies() {
           {data?.items.map((s) => (
             <div
               key={s.id}
-              className={`study-row ${s.id === sel ? "sel" : ""}`}
+              className={`study-row ${s.id === sel ? "sel" : ""} ${canReview ? "checkable" : ""} ${checked.has(s.id) ? "checked" : ""}`}
               onClick={() => setSel(s.id)}
               onDoubleClick={() => navigate(`/review/${s.id}`)}
               tabIndex={0}
               onKeyDown={(e) => e.key === "Enter" && navigate(`/review/${s.id}`)}
             >
+              {canReview && (
+                <input
+                  type="checkbox"
+                  className="row-check"
+                  aria-label="Select study"
+                  checked={checked.has(s.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => toggleCheck(s.id)}
+                />
+              )}
               <div className="avatar">{initials(s.patient_name)}</div>
               <div style={{ minWidth: 0 }}>
                 <div className="title">{maskName(s.patient_name, prefs.showPatientNames)}</div>
                 <div className="sub">
                   <span className="mono">MRN {s.patient_id || "—"}</span>
                   <span>{s.test_date}</span>
+                  {!patient && s.patient_id && (s.patient_studies ?? 1) > 1 && (
+                    <button
+                      className="linkish"
+                      title="Show all of this patient's EEGs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        showPatient(s.patient_id);
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      {s.patient_studies} EEGs
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="meta">
@@ -226,9 +450,21 @@ export default function Studies() {
             </div>
           ))}
         </div>
+        {canReview && checked.size > 0 && (
+          <BulkBar
+            ids={[...checked]}
+            onClear={() => setChecked(new Set())}
+            onDone={(updated) => {
+              const by = new Map(updated.map((u) => [u.id, u]));
+              setData((d) => d && { ...d, items: d.items.map((x) => by.get(x.id) ?? x) });
+              setChecked(new Set());
+              setReloadKey((k) => k + 1);
+            }}
+          />
+        )}
       </section>
       <section className="detail-pane">
-        {selected ? <StudyDetailPane study={selected} canReview={canReview} onChange={replace} /> : (
+        {selected ? <StudyDetailPane study={selected} canReview={canReview} onChange={replace} onPatient={patient ? undefined : showPatient} /> : (
           <div className="empty">{assigned === "me" && data?.items.length === 0 ? "Nothing is assigned to you." : "Select a study"}</div>
         )}
       </section>
@@ -332,7 +568,7 @@ export function AssignControl({ study, canReview, onChange }: { study: StudySumm
   );
 }
 
-function StudyDetailPane({ study, canReview, onChange }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void }) {
+function StudyDetailPane({ study, canReview, onChange, onPatient }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void; onPatient?: (mrn: string) => void }) {
   const [prefs] = usePrefs();
   const [anns, setAnns] = useState<Annotation[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -359,6 +595,14 @@ function StudyDetailPane({ study, canReview, onChange }: { study: StudySummary; 
           <div className="muted" style={{ marginTop: 4 }}>
             MRN <span className="mono">{study.patient_id || "—"}</span> · {study.location.name}
             {study.stage && ` · ${STAGE_LABEL[study.stage]}`}
+            {onPatient && study.patient_id && (study.patient_studies ?? 1) > 1 && (
+              <>
+                {" · "}
+                <button className="linkish" onClick={() => onPatient(study.patient_id)}>
+                  All {study.patient_studies} EEGs for this patient
+                </button>
+              </>
+            )}
             {isLive(study) && (
               <span className="badge live" style={{ marginLeft: 10 }}>
                 Recording

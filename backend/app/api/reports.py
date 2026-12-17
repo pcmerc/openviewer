@@ -23,6 +23,7 @@ from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_
 from ..db import get_db
 from ..layfile import sanitize_comment_text
 from ..models import InterpretationReport, ReportAddendum, ReportTemplate, Study
+from ..notify import notify, report_contributors
 from ..reporting import (
     MAX_ADDENDUM_CHARS, MAX_TEMPLATES, SECTION_KEYS, SECTIONS, addenda_for, clean_sections, clean_text,
     current_templates, interpretation_out, signed_hash, template_out,
@@ -175,6 +176,9 @@ def sign_interpretation(
         db.refresh(r)
         raise _conflict(r)
     review_before = study.review_state
+    # Tell the assigned reader and everyone who wrote the report.
+    notify(db, report_contributors(db, study.id) | {study.assigned_sub}, "signed", study.id,
+           actor_sub=p.sub, actor_name=p.display)
     study.report_state = "signed"
     study.review_state, study.review_by_sub, study.review_by_name, study.review_at = "reviewed", p.sub, p.display, now
     db.commit()

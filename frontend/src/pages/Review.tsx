@@ -12,13 +12,14 @@ import ReportPanel from "../components/ReportPanel";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView, type SnapshotFn } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
+import ShortcutsDialog from "../components/ShortcutsDialog";
 import SnapshotDialog from "../components/SnapshotDialog";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
 import ViewsPanel from "../components/ViewsPanel";
 import { Ctl, initials, maskName, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
-import { HFFS, LFFS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
+import { HFFS, LFFS, PAGE_INTERVALS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { fmtTime, parseTimeInput } from "../time";
 
@@ -57,6 +58,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const snapMain = useRef<SnapshotFn | null>(null);
   const snapCompare = useRef<SnapshotFn | null>(null);
   const [montageRev, setMontageRev] = useState(0);
+  const [showKeys, setShowKeys] = useState(false);
   const toast = useToast();
   const loadDetections = useCallback(
     (background = false) => api.detections(id, background).then(setDet).catch(() => {}),
@@ -165,7 +167,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   compareRef.current = compareView;
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || prefs.pageEvery) return;
     let raf = 0;
     let last = performance.now();
     let lastState = last;
@@ -192,7 +194,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [playing, prefs.playbackSpeed, duration, get]);
+  }, [playing, prefs.playbackSpeed, prefs.pageEvery, duration, get]);
 
   const seek = useCallback(
     (x: number) => {
@@ -203,16 +205,62 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     [clampT],
   );
 
-  // Centre the next (dir 1) or previous (dir -1) comment in the window.
+  // Auto-paging: each page stays on screen for pageEvery seconds, and waits for its data.
+  useEffect(() => {
+    if (!playing || !prefs.pageEvery) return;
+    let timer = 0;
+    const tick = () => {
+      const v = viewRef.current;
+      if (v.t >= Math.max(0, duration - v.timebase) - 1e-6) {
+        setPlaying(false);
+        return;
+      }
+      if (!get(Math.floor(v.t / v.timebase + 1e-6) + 1)) {
+        timer = window.setTimeout(tick, 200);
+        return;
+      }
+      seek(v.t + v.timebase);
+      timer = window.setTimeout(tick, prefs.pageEvery * 1000);
+    };
+    timer = window.setTimeout(tick, prefs.pageEvery * 1000);
+    return () => clearTimeout(timer);
+  }, [playing, prefs.pageEvery, duration, get, seek]);
+
+  // Centre the next (dir 1) or previous (dir -1) comment in the window,
+  // only counting the category chosen for N / P, if any.
   const gotoComment = useCallback(
     (dir: 1 | -1) => {
       const cur = viewRef.current.t;
-      const sorted = [...annotations].sort((a, b) => a.onset - b.onset);
+      const sorted = annotations.filter((a) => !prefs.jumpCategory || a.category === prefs.jumpCategory).sort((a, b) => a.onset - b.onset);
       const next = dir === 1 ? sorted.find((a) => a.onset > cur + tb / 2 + 0.01) : [...sorted].reverse().find((a) => a.onset < cur + tb / 2 - 0.5);
       if (next) seek(next.onset - tb / 2);
+      else if (prefs.jumpCategory) toast(`No ${dir === 1 ? "later" : "earlier"} ${prefs.jumpCategory} comment`);
       return !!next;
     },
-    [annotations, seek, tb],
+    [annotations, seek, tb, prefs.jumpCategory, toast],
+  );
+
+  // One-key event marking: a comment with only a category, at the clicked
+  // time if it is on this page, else the middle of the page.
+  const mark = useCallback(
+    async (category: string) => {
+      if (!study) return;
+      if (!study.can_annotate) {
+        toast("You can't add comments to this study.", "warn");
+        return;
+      }
+      const v = viewRef.current;
+      const at = cursor !== null && cursor >= v.t && cursor <= v.t + v.timebase ? cursor : v.t + v.timebase / 2;
+      try {
+        const r = await api.createAnnotation(id, { onset: Math.max(0, at), duration: 0, category, text: "" });
+        if (r.warning) toast(r.warning, "warn");
+        else toast(`${category} marked at ${fmtTime(study, at, prefs.timeFormat)}`);
+        loadAnnotations();
+      } catch (e) {
+        toast((e as Error).message, "warn");
+      }
+    },
+    [study, cursor, id, prefs.timeFormat, toast, loadAnnotations],
   );
 
   const applyView = useCallback(
@@ -242,7 +290,13 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
       const tag = (e.target as HTMLElement).tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const cur = viewRef.current.t;
-      if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
+      const markKey = /^Digit([1-9])$/.exec(e.code);
+      if (e.shiftKey && markKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const category = study?.categories[Number(markKey[1]) - 1];
+        if (!category) return;
+        mark(category);
+      } else if (e.key === "?") setShowKeys((x) => !x);
+      else if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
       else if (e.key === "ArrowLeft" || e.key === "PageUp") seek(cur - (e.shiftKey ? 1 : tb));
       else if (e.key === "Home") seek(0);
       else if (e.key === "End") seek(duration);
@@ -264,7 +318,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, setPrefs, gotoComment, applyView]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, setPrefs, gotoComment, applyView, mark, study]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -431,7 +485,22 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           <button title="Previous comment (P)" aria-label="Previous comment" disabled={!annotations.length} onClick={() => gotoComment(-1)}><StepBack size={15} /></button>
           <button title="Next comment (N)" aria-label="Next comment" disabled={!annotations.length} onClick={() => gotoComment(1)}><StepForward size={15} /></button>
         </div>
-        <Ctl label="Speed" value={prefs.playbackSpeed} options={SPEEDS} onChange={(v) => setPrefs({ playbackSpeed: v })} format={(v) => `${v}×`} />
+        <div className="ctl jump-select" title="Which comments N / P and the arrows go to">
+          <select aria-label="Comments N and P go to" value={prefs.jumpCategory} onChange={(e) => setPrefs({ jumpCategory: e.target.value })}>
+            <option value="">All comments</option>
+            {[...new Set([...study.categories, ...(prefs.jumpCategory ? [prefs.jumpCategory] : [])])].map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </div>
+        <Ctl
+          label="Play"
+          value={prefs.pageEvery ? `p${prefs.pageEvery}` : `s${prefs.playbackSpeed}`}
+          options={[...SPEEDS.map((v) => `s${v}`), ...PAGE_INTERVALS.map((v) => `p${v}`)]}
+          onChange={(v) => setPrefs(v[0] === "p" ? { pageEvery: Number(v.slice(1)) } : { pageEvery: 0, playbackSpeed: Number(v.slice(1)) })}
+          format={(v) => (v[0] === "p" ? `Page every ${v.slice(1)} s` : `Scroll ${v.slice(1)}×`)}
+          title="Space plays: scroll smoothly, or turn a page every few seconds"
+        />
         <div className="sep" />
         <div className="anchor">
           <button className={`btn sm ${showViews ? "active" : ""}`} title="Saved views (keys 1–9)" onClick={() => setShowViews((x) => !x)}>
@@ -509,15 +578,12 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         <Ctl label="HFF" value={prefs.hff} options={HFFS} onChange={(v) => setPrefs({ hff: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} title="High-frequency filter" />
         <Ctl label="Notch" value={prefs.notch} options={[null, 50, 60]} onChange={(v) => setPrefs({ notch: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} />
         <div className="spacer" />
-        <span
-          className="btn ghost icon"
-          tabIndex={0}
-          aria-label="Keyboard shortcuts"
-          title={"Keyboard shortcuts\n← / →  or  PgUp / PgDn  previous / next page\nShift + ← / →  1 second\nSpace  play / pause\n↑ / ↓  sensitivity\nN / P  next / previous comment\nC  new comment\nG  go to time\n1–9  saved views\nDrag on a channel  measure time, frequency and amplitude\nEsc  clear measurement"}
-        >
+        <button className="btn ghost icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShowKeys(true)}>
           <Keyboard size={16} />
-        </span>
+        </button>
       </div>
+
+      {showKeys && <ShortcutsDialog categories={study.categories} canMark={study.can_annotate} onClose={() => setShowKeys(false)} />}
 
       {analysis && (
         <AnalysisDialog

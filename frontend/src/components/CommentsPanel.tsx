@@ -30,6 +30,36 @@ export default function CommentsPanel({
   // (and the study file) with a finding nobody chose.
   const [category, setCategory] = useState("");
   const [text, setText] = useState("");
+  // @mention suggestions: readers who can see this study, loaded on the first "@".
+  const [readers, setReaders] = useState<{ id: string; name: string; me: boolean }[] | null>(null);
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [pick, setPick] = useState(0);
+  const findMention = (value: string, caret: number) => {
+    const m = /(^|\s)@([^@\s]{0,30}(?: [^@\s]{0,30})?)$/.exec(value.slice(0, caret));
+    if (!m) return setMention(null);
+    if (readers === null) {
+      setReaders([]);
+      api.readers(study.id).then((r) => setReaders(r.items)).catch(() => setReaders([]));
+    }
+    setMention({ start: caret - m[2].length - 1, query: m[2].toLowerCase() });
+    setPick(0);
+  };
+  const suggestions = mention
+    ? (readers ?? []).filter((r) => !r.me && r.name.toLowerCase().startsWith(mention.query)).slice(0, 6)
+    : [];
+  const insertMention = (name: string) => {
+    if (!mention) return;
+    const el = composerRef.current;
+    const caret = el?.selectionStart ?? text.length;
+    const next = `${text.slice(0, mention.start)}@${name} ${text.slice(caret)}`.slice(0, 500);
+    setText(next);
+    setMention(null);
+    const pos = Math.min(next.length, mention.start + name.length + 2);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(pos, pos);
+    });
+  };
   const [duration, setDuration] = useState(0);
   const [busy, setBusy] = useState(false);
   const at = editing ? editing.onset : cursor ?? windowStart;
@@ -189,12 +219,51 @@ export default function CommentsPanel({
             placeholder={cursor === null ? "Click the EEG to place the comment, then describe what you see…" : "Describe what you see…"}
             value={text}
             maxLength={500}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              findMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+            }}
+            onBlur={() => setTimeout(() => setMention(null), 150)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (suggestions.length) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setPick((i) => (i + (e.key === "ArrowDown" ? 1 : suggestions.length - 1)) % suggestions.length);
+                  return;
+                }
+                if ((e.key === "Enter" && !e.metaKey && !e.ctrlKey) || e.key === "Tab") {
+                  e.preventDefault();
+                  insertMention(suggestions[Math.min(pick, suggestions.length - 1)].name);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  setMention(null);
+                  return;
+                }
+              }
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
             }}
           />
+          {suggestions.length > 0 && (
+            <div className="mention-list" role="listbox" aria-label="Mention a reader">
+              {suggestions.map((r, i) => (
+                <button
+                  key={r.id}
+                  role="option"
+                  aria-selected={i === pick}
+                  className={i === pick ? "on" : ""}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(r.name);
+                  }}
+                >
+                  @{r.name}
+                </button>
+              ))}
+              <span className="faint">They'll get a notification.</span>
+            </div>
+          )}
           <div className="row" style={{ alignItems: "center" }}>
             <label className="faint" style={{ fontSize: 12 }} htmlFor="dur">Duration</label>
             <input

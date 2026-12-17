@@ -33,11 +33,25 @@ export interface Prefs {
   showCalibration: boolean;
   showTrends: boolean;
   playbackSpeed: number;
+  pageEvery: number; // auto-paging: seconds per page; 0 = smooth scrolling at playbackSpeed
+  jumpCategory: string; // N / P go to the next comment of this category ("" = any comment)
   commentSort: "asc" | "desc";
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
   studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
   viewPresets: ViewPreset[];
+  savedFilters: SavedFilter[]; // named study-list filters, this browser only
+  showDashboard: boolean;
   traceColors: "single" | "hemisphere"; // colour traces by left / right / midline
+}
+
+/** A named set of study-list filters. Never holds search text or an MRN, so no patient details. */
+export interface SavedFilter {
+  name: string;
+  location: string;
+  stage: "" | "in_progress" | "complete";
+  review: "" | "needs_review" | "in_review" | "reviewed";
+  assigned: "" | "me" | "unassigned";
+  report: "" | "none" | "draft" | "signed";
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -54,10 +68,14 @@ export const DEFAULT_PREFS: Prefs = {
   showCalibration: true,
   showTrends: true,
   playbackSpeed: 1,
+  pageEvery: 0,
+  jumpCategory: "",
   commentSort: "asc",
   channelLayouts: {},
   studySort: "recent",
   viewPresets: [],
+  savedFilters: [],
+  showDashboard: true,
   traceColors: "single",
 };
 
@@ -105,3 +123,4 @@ export const SENSITIVITIES = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 200];
 export const LFFS: (number | null)[] = [null, 0.1, 0.3, 0.5, 1, 2, 5];
 export const HFFS: (number | null)[] = [null, 15, 30, 35, 50, 70, 100];
 export const SPEEDS = [0.5, 1, 2, 4, 8];
+export const PAGE_INTERVALS = [1, 2, 3, 5, 10]; // auto-paging: seconds each page stays on screen

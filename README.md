@@ -17,12 +17,14 @@ Many clinicians can review and comment on the same study at the same time.
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
 | Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. Assign studies to a reader (only readers who can see the study's location are offered) and work from **My queue**; assignments are audited. |
+| Overview and patient view | An overview above the list counts your queue, unassigned studies, your draft reports, reports to sign and reports signed in the last 7 days; click a tile to filter the list. It also shows the median time from a study's arrival to its signed report (last 30 days), the longest-waiting study and each reader's open and signed work. Counts cover only locations you can access. **N EEGs** on a study opens every EEG for that patient (by MRN) that you can see. Save a set of filters under a name (search text is never saved). Tick several studies to assign them to a reader or unassign them at once; each change is audited. |
+| Notifications | The bell in the top bar counts unread notices: a study assigned to you, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
-| Review | Canvas waveform display, playback 0.5–8×, timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts. Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment buttons. Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view to compare a pinned page with the current one. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
+| Review | Canvas waveform display, playback (smooth scrolling 0.5–8×, or auto-paging: a new page every 1–10 s, waiting for data), timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts (press **?** for the full list). Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment, of all comments or one category (e.g. only seizures). Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view to compare a pinned page with the current one. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
 | Analysis | Power spectrum of the page or a measured stretch (left and right hemisphere means, any single channel, band power table). Scalp maps of band power or voltage at a moment, on the average reference. Spike and seizure **candidates**: an on-demand search of the whole study marks possible events on the trace for a reader to confirm (which adds a comment) or dismiss; reviewed candidates survive a new search. This is an automated screening aid, not validated for diagnosis. Searches and reviews are audited. |
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
-| Comments | Categories (a standard list managed by admins), durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
 | Attached documents | Upload reports from other systems (or referral letters, scans) to a study: PDF, Word (.docx), PNG, JPEG or plain text, up to `OV_MAX_DOCUMENT_MB` (default 25). They sit at the top of the study's Report panel; drag files onto it or choose Upload. Anyone who can open the study can download them; clinicians and admins can upload. Only the uploader or an admin can delete one. The type is checked from the file's content and downloads are always attachments. Files are stored in the database (encrypted at rest with it), never in the watched folders, and follow the study if it moves to another folder. Uploads, downloads and deletions are audited without file names. |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
@@ -275,13 +277,21 @@ Images are published to **`ghcr.io/pcmerc/openviewer`** for `linux/amd64` and
 | --- | --- | --- |
 | Pull request | Tests, image build and vulnerability scan | none (nothing is published) |
 | Push to `main` | The same, then publish | `edge`, `sha-<commit>` |
-| Tag `vX.Y.Z` | The same, then publish and a GitHub Release | `X.Y.Z`, `X.Y`, `X` (from 1.0), `latest`, `sha-<commit>` |
+| Tag `vX.Y.Z` (made on merge when `VERSION` changes, or pushed by hand) | The same, then publish and a GitHub Release | `X.Y.Z`, `X.Y`, `X` (from 1.0), `latest`, `sha-<commit>` |
 
 Tags with a suffix (e.g. `v1.2.0-rc.1`) become pre-releases and do not move
 `latest`. Deploy a full version (`0.1.0`) or, better, a digest; avoid `latest`
 and `edge` in production.
 
-**Cutting a release:** merge to `main`, check CI is green, then tag the commit:
+**Cutting a release:** bump `VERSION` (`0.2.0`, or `0.2.0-rc.1` for a
+pre-release) in its own pull request and merge it. On that merge,
+`.github/workflows/tag-release.yml` tags the merge commit `v0.2.0` and starts
+CI on the tag, which publishes the image and the GitHub Release. CI checks on
+every pull request that `VERSION` is valid and doesn't go backwards; merging
+a `VERSION` that is already tagged does nothing.
+
+A tag pushed by hand still releases, as long as it points at a commit on
+`main`:
 
 ```bash
 git tag -a v0.2.0 -m "OpenViewer 0.2.0"
@@ -290,6 +300,9 @@ git tag -a v0.2.0 -m "OpenViewer 0.2.0"
 ```bash
 git push origin v0.2.0
 ```
+
+If a tag ruleset protects `v*` tags, allow GitHub Actions to create them, or
+the automatic tag is refused.
 
 The release notes list the image digest and tags, the commits since the last
 release, and the upgrade steps. The release also attaches
