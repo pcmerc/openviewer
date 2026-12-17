@@ -260,7 +260,7 @@ const AUDIT_ACTIONS = [
   "study.review", "study.assign", "study.report", "study.export", "study.snapshot", "study.detect", "study.detection_review",
   "study.document_upload", "study.document_download", "study.document_delete",
   "annotation.create", "annotation.update", "annotation.delete", "annotation.sync",
-  "report.view", "report.create", "report.update", "report.sign", "report.addendum", "report.discard",
+  "report.view", "report.create", "report.update", "report.sign", "report.addendum", "report.discard", "report.pdf",
   "montage.create", "montage.update", "montage.delete",
   "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
   "admin.users_view", "admin.mfa_reset", "admin.mfa_policy", "auth.mfa_disable",

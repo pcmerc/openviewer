@@ -1,11 +1,13 @@
-import { FileText, ListPlus, Printer, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { Download, FileText, ListPlus, Printer, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, ApiError, type Annotation, type InterpretationState, type ReportSections, type ReportTemplates, type StudyDetail,
+  api, ApiError, type Annotation, type InterpretationState, type ReportSections, type ReportTemplates, type StructuredFindings,
+  type StudyDetail,
 } from "../api";
 import { navigate } from "../router";
 import { fmtTime, relTime } from "../time";
 import Documents from "./Documents";
+import StructuredFindingsEditor, { structuredText } from "./StructuredFindings";
 import { useToast } from "./ui";
 
 type Key = keyof ReportSections;
@@ -21,6 +23,7 @@ const SAVE_DELAY_MS = 1200;
 const POLL_MS = 15000;
 
 const same = (a: ReportSections, b: ReportSections) => FALLBACK_SECTIONS.every(({ key }) => a[key] === b[key]);
+const sameStruct = (a: StructuredFindings, b: StructuredFindings) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The interpretation report, written beside the EEG: shared draft, sign-off, addenda. */
 export default function ReportPanel({
@@ -40,6 +43,8 @@ export default function ReportPanel({
   const [state, setState] = useState<InterpretationState | null>(null);
   const [templates, setTemplates] = useState<ReportTemplates | null>(null);
   const [text, setText] = useState<ReportSections>(EMPTY);
+  const [structured, setStructured] = useState<StructuredFindings>({});
+  const savedStructRef = useRef<StructuredFindings>({});
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -52,7 +57,7 @@ export default function ReportPanel({
   const report = state?.report ?? null;
   const draft = report?.status === "draft";
   const editable = !!state?.can_edit && draft && !conflict;
-  const dirty = draft && !same(text, savedRef.current);
+  const dirty = draft && (!same(text, savedRef.current) || !sameStruct(structured, savedStructRef.current));
   const sections = templates?.sections ?? FALLBACK_SECTIONS;
 
   const statusRef = useRef(onStatus);
@@ -63,6 +68,9 @@ export default function ReportPanel({
     const secs = s.report?.sections ?? EMPTY;
     savedRef.current = secs;
     setText(secs);
+    const st = s.report?.structured ?? {};
+    savedStructRef.current = st;
+    setStructured(st);
   }, []);
 
   useEffect(() => {
@@ -90,10 +98,12 @@ export default function ReportPanel({
     if (!editable || !dirty || saving || !report) return;
     const timer = setTimeout(async () => {
       const sent = text;
+      const sentStruct = structured;
       setSaving(true);
       try {
-        const s = await api.saveInterpretation(study.id, { sections: sent, base_rev: report.rev });
+        const s = await api.saveInterpretation(study.id, { sections: sent, structured: sentStruct, base_rev: report.rev });
         savedRef.current = sent;
+        savedStructRef.current = sentStruct;
         setState(s); // keep the local text: the reader may have typed on while this was saving
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) setConflict(e.message);
@@ -103,14 +113,14 @@ export default function ReportPanel({
       }
     }, SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [text, editable, dirty, saving, report, study.id]);
+  }, [text, structured, editable, dirty, saving, report, study.id]);
 
   // Closing the panel or leaving the review screen: save what is still pending.
-  const pendingRef = useRef<{ text: ReportSections; rev: number } | null>(null);
-  pendingRef.current = editable && dirty && !saving && report ? { text, rev: report.rev } : null;
+  const pendingRef = useRef<{ text: ReportSections; structured: StructuredFindings; rev: number } | null>(null);
+  pendingRef.current = editable && dirty && !saving && report ? { text, structured, rev: report.rev } : null;
   useEffect(() => () => {
     const p = pendingRef.current;
-    if (p) api.saveInterpretation(study.id, { sections: p.text, base_rev: p.rev }).catch(() => {});
+    if (p) api.saveInterpretation(study.id, { sections: p.text, structured: p.structured, base_rev: p.rev }).catch(() => {});
   }, [study.id]);
 
   // Don't lose typing when leaving the page.
@@ -190,9 +200,18 @@ export default function ReportPanel({
           Report
           {report && <span className={`badge ${report.status === "signed" ? "ok" : ""}`} style={{ marginLeft: 8 }}>{report.status === "signed" ? "Signed" : "Draft"}</span>}
         </h3>
-        <button className="btn sm" onClick={() => navigate(`/report/${study.id}`)} title="Printable study report with this interpretation">
-          <Printer size={14} /> Print
-        </button>
+        <span style={{ display: "flex", gap: 6 }}>
+          {report && (
+            <a className={`btn sm ${dirty || saving ? "disabled" : ""}`} href={api.interpretationPdfUrl(study.id)} download
+              aria-disabled={dirty || saving} onClick={(e) => (dirty || saving) && e.preventDefault()}
+              title={dirty || saving ? "Wait for the draft to save" : report.status === "signed" ? "Download the signed report as a PDF" : "Download the draft as a PDF (marked as not signed)"}>
+              <Download size={14} /> PDF
+            </a>
+          )}
+          <button className="btn sm" onClick={() => navigate(`/report/${study.id}`)} title="Printable study report with this interpretation">
+            <Printer size={14} /> Print
+          </button>
+        </span>
       </div>
 
       <div className="side-body rp-body">
@@ -223,7 +242,24 @@ export default function ReportPanel({
         )}
 
         {report && sections.map(({ key, label }) => (
-          <div key={key} className="rp-section">
+          <div key={key} style={{ display: "contents" }}>
+          {key === "impression" && templates?.acns && (
+            <StructuredFindingsEditor
+              value={conflict || editable ? structured : report.structured}
+              onChange={setStructured}
+              vocab={templates.acns}
+              study={study}
+              annotations={annotations}
+              timeFormat={timeFormat}
+              editable={editable}
+              onWriteText={() => {
+                const block = structuredText(structured, templates.acns, study, timeFormat);
+                set("findings", text.findings.trim() ? `${text.findings.replace(/\s+$/, "")}\n\n${block}` : block);
+                toast("Added to Findings", "info");
+              }}
+            />
+          )}
+          <div className="rp-section">
             <div className="rp-label">
               <label htmlFor={`rp-${key}`}>{label}{key === "impression" && draft && <span className="faint"> · needed to sign</span>}</label>
               {key === "findings" && editable && annotations.length > 0 && (
@@ -243,6 +279,7 @@ export default function ReportPanel({
             ) : (
               <div className="rp-text">{(conflict ? text[key] : report.sections[key]) || <span className="faint">—</span>}</div>
             )}
+          </div>
           </div>
         ))}
 

@@ -652,3 +652,31 @@ a.docs-name:hover { text-decoration: underline; }
 .mention-list button { border: 1px solid var(--border-2); background: var(--surface); color: var(--text-2); border-radius: 99px; padding: 3px 9px; font: inherit; cursor: pointer; }
 .mention-list button.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-2); }
 .mention-list .faint { margin-left: 4px; }
+
+/* Structured findings (ACNS) and seizure log */
+.sf { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--surface); }
+.sf-toggle { background: none; border: 0; padding: 0; cursor: pointer; width: 100%; font: inherit; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.sf-toggle > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
+.sf-summary { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.sf-body { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
+.sf-group { display: flex; flex-direction: column; gap: 6px; }
+.sf-title { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); }
+.sf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 10px; }
+.sf-field { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--text-3); min-width: 0; }
+.sf-field .select, .sf-field .input { width: 100%; min-width: 0; }
+.sf-inline { display: flex; gap: 6px; align-items: center; }
+.sf-num { display: inline-flex; align-items: center; gap: 4px; }
+.sf-num .input { width: 60px !important; }
+.sf-check { flex-direction: row; align-items: center; gap: 6px; padding-top: 16px; }
+.sf-none { font-size: 12px; }
+.sf-pattern { border-top: 1px dashed var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.sf-pattern-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.sf-time { width: 82px !important; }
+.sf-time.bad { border-color: var(--danger); }
+a.btn.disabled { opacity: .5; pointer-events: auto; cursor: not-allowed; }
+.sf-log { display: flex; flex-direction: column; gap: 8px; }
+.sf-seizure { display: grid; grid-template-columns: 16px 84px 14px 84px minmax(0, 1fr) 28px; gap: 5px 6px; align-items: center; font-size: 12px; }
+.sf-seizure .select { min-width: 0; width: 100%; }
+.sf-seizure .sf-onset { grid-column: 2 / 5; width: 100%; }
+.sf-seizure .sf-clinical { grid-column: 5 / 7; width: 100%; }
+.sf-n { text-align: right; font-variant-numeric: tabular-nums; }

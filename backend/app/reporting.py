@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .acns import is_empty
 from .auth import aware
 from .models import InterpretationReport, ReportAddendum, ReportTemplate
 
@@ -49,14 +50,20 @@ def stamp(dt: datetime) -> str:
     return aware(dt).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def signed_hash(study_id: str, sections: dict, signed_by_sub: str, signed_at: datetime) -> str:
-    """SHA-256 over the signed content, so later tampering with the row can be detected."""
+def signed_hash(study_id: str, sections: dict, signed_by_sub: str, signed_at: datetime, structured: dict | None = None) -> str:
+    """SHA-256 over the signed content, so later tampering with the row can be detected.
+
+    Structured findings are included only when there are any, so reports signed
+    before they existed keep their hash.
+    """
     doc = {
         "study": study_id,
         "sections": {k: sections.get(k, "") for k in SECTION_KEYS},
         "signed_by": signed_by_sub,
         "signed_at": stamp(signed_at),
     }
+    if not is_empty(structured):
+        doc["structured"] = structured
     return hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -80,12 +87,13 @@ def interpretation_out(r: InterpretationReport | None, addenda: list[ReportAdden
     signed = r.status == "signed"
     integrity = None
     if signed and r.signed_at is not None:
-        ok = signed_hash(r.study_id, r.sections or {}, r.signed_by_sub, r.signed_at) == r.signed_hash
+        ok = signed_hash(r.study_id, r.sections or {}, r.signed_by_sub, r.signed_at, r.structured) == r.signed_hash
         integrity = "verified" if ok else "mismatch"
     return {
         "status": r.status,
         "template": r.template_name or None,
         "sections": {k: (r.sections or {}).get(k, "") for k in SECTION_KEYS},
+        "structured": r.structured or {},
         "rev": r.rev,
         "created_by": r.created_by_name,
         "created_at": aware(r.created_at).isoformat() if r.created_at else None,

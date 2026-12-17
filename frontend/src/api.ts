@@ -149,10 +149,57 @@ export interface StudyReport extends StudySummary {
 
 export type ReportSections = Record<"history" | "technique" | "findings" | "impression" | "correlation", string>;
 
+/** Standardized findings (ACNS terminology) and the seizure log. Codes come from AcnsVocab. */
+export interface StructuredBackground {
+  symmetry: string;
+  asymmetry_side: string;
+  pdr: string;
+  pdr_hz: number | null;
+  frequency: string;
+  continuity: string;
+  voltage: string;
+  reactivity: string;
+  variability: string;
+  ap_gradient: string;
+  sleep_transients: string;
+  sporadic: string;
+  sporadic_location: string;
+}
+export interface StructuredPattern {
+  extent: string;
+  kind: string;
+  plus: string;
+  location: string;
+  frequency_hz: number | null;
+  prevalence: string;
+  duration: string;
+  evolution: string;
+  sharpness: string;
+  stimulus_induced: boolean;
+}
+export interface SeizureEntry {
+  start: number; // seconds from the start of the recording
+  end: number | null;
+  kind: string;
+  location: string;
+  clinical: string;
+  annotation_id: string | null;
+}
+export interface StructuredFindings {
+  background?: Partial<StructuredBackground>;
+  patterns?: StructuredPattern[];
+  seizures?: SeizureEntry[];
+}
+export interface AcnsVocab {
+  vocab: Record<string, { code: string; label: string }[]>;
+  background: { field: keyof StructuredBackground; vocab: string; label: string }[];
+}
+
 export interface Interpretation {
   status: "draft" | "signed";
   template: string | null;
   sections: ReportSections;
+  structured: StructuredFindings;
   rev: number;
   created_by: string;
   created_at: string | null;
@@ -179,6 +226,7 @@ export interface ReportTemplate {
 export interface ReportTemplates {
   sections: { key: keyof ReportSections; label: string }[];
   items: ReportTemplate[];
+  acns: AcnsVocab;
 }
 
 export interface Annotation {
@@ -416,7 +464,9 @@ export const api = {
     request<{ detection: Detection; annotation: Annotation | null; warning: string | null }>("PUT", `/api/detections/${encodeURIComponent(id)}`, { status }),
   interpretation: (id: string, background = false) =>
     request<InterpretationState>("GET", `/api/studies/${encodeURIComponent(id)}/interpretation`, undefined, { background }),
-  saveInterpretation: (id: string, b: { sections: ReportSections; template?: string; base_rev: number | null }) =>
+  /** The report as a PDF; a plain link, so the browser downloads it. */
+  interpretationPdfUrl: (id: string) => `/api/studies/${encodeURIComponent(id)}/interpretation/pdf`,
+  saveInterpretation: (id: string, b: { sections: ReportSections; structured?: StructuredFindings; template?: string; base_rev: number | null }) =>
     request<InterpretationState>("PUT", `/api/studies/${encodeURIComponent(id)}/interpretation`, b),
   discardInterpretation: (id: string, rev: number) =>
     request<InterpretationState>("DELETE", `/api/studies/${encodeURIComponent(id)}/interpretation?${qs({ base_rev: rev })}`),

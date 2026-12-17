@@ -10,15 +10,18 @@ changed.
 
 from __future__ import annotations
 
+import re
+
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import acns, audit, report_pdf
+from ..documents import content_disposition
 from ..auth import ROLE_ADMIN, ROLE_USER, Principal, current_principal, require_roles
 from ..db import get_db
 from ..layfile import sanitize_comment_text
@@ -28,7 +31,7 @@ from ..reporting import (
     MAX_ADDENDUM_CHARS, MAX_TEMPLATES, SECTION_KEYS, SECTIONS, addenda_for, clean_sections, clean_text,
     current_templates, interpretation_out, signed_hash, template_out,
 )
-from .studies import load_study
+from .studies import _open_files, load_study
 
 router = APIRouter(prefix="/api")
 
@@ -54,11 +57,17 @@ class InterpretationIn(BaseModel):
     sections: dict[str, str] = Field(default_factory=dict)
     template: str = Field("", max_length=80)
     base_rev: int | None = None  # the revision this edit started from; null to start a new report
+    structured: dict | None = None  # standardized findings and seizure log; null keeps what is saved
 
     @field_validator("sections")
     @classmethod
     def _clean(cls, v: dict[str, str]) -> dict[str, str]:
         return clean_sections(v)
+
+    @field_validator("structured")
+    @classmethod
+    def _structured(cls, v: dict | None) -> dict | None:
+        return None if v is None else acns.normalize(v)
 
 
 def _conflict(r: InterpretationReport) -> HTTPException:
@@ -82,6 +91,7 @@ def save_interpretation(
             raise HTTPException(409, "The report was discarded. Reload to start again.")
         db.add(InterpretationReport(
             study_id=study.id, status="draft", template_name=template, sections=body.sections, rev=1,
+            structured=body.structured or {},
             created_by_name=p.display, created_at=now, updated_by_name=p.display, updated_at=now,
         ))
         study.report_state = "draft"
@@ -90,7 +100,7 @@ def save_interpretation(
         except IntegrityError:  # someone else started it at the same moment
             db.rollback()
             raise HTTPException(409, "Someone else started this report. Reload to see it.") from None
-        changed = [k for k in SECTION_KEYS if body.sections.get(k)]
+        changed = [k for k in SECTION_KEYS if body.sections.get(k)] + (["structured"] if body.structured else [])
         audit.record(p.sub, "report.create", actor_name=p.display, study_id=study.id, ip=p.ip,
                      detail={"template": template or None, "sections": changed})
         return _out(db, study, p)
@@ -98,13 +108,15 @@ def save_interpretation(
     if body.base_rev is None or r.status != "draft" or r.rev != body.base_rev:
         raise _conflict(r)
     before = dict(r.sections or {})
+    before_structured = r.structured or {}
+    extra = {} if body.structured is None else {"structured": body.structured}
     # Compare-and-set on the revision: safe with several app instances.
     res = db.execute(
         update(InterpretationReport)
         .where(InterpretationReport.study_id == study.id, InterpretationReport.rev == body.base_rev,
                InterpretationReport.status == "draft")
         .values(sections=body.sections, rev=body.base_rev + 1, updated_by_name=p.display, updated_at=now,
-                template_name=template or r.template_name)
+                template_name=template or r.template_name, **extra)
     )
     if res.rowcount != 1:
         db.rollback()
@@ -112,6 +124,8 @@ def save_interpretation(
         raise _conflict(r)
     db.commit()
     changed = [k for k in SECTION_KEYS if before.get(k, "") != body.sections.get(k, "")]
+    if body.structured is not None and body.structured != before_structured:
+        changed.append("structured")
     # Autosave sends many small edits: one audit row per reader and study every few minutes.
     audit.record(p.sub, "report.update", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"sections": changed}, coalesce=True)
@@ -144,6 +158,30 @@ def discard_interpretation(
     return _out(db, study, p)
 
 
+@router.get("/studies/{study_id}/interpretation/pdf")
+def interpretation_pdf(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The report as a PDF download. A draft is marked as not signed on every page."""
+    study, loc = load_study(db, request, p, study_id)
+    r = db.get(InterpretationReport, study.id)
+    if r is None:
+        raise HTTPException(404, "no report")
+    try:
+        rec = _open_files(study, loc)
+        clock = report_pdf.Clock(study.test_time, rec.sample_times, rec.sampling_rate)
+    except HTTPException:  # files unavailable: times from the start time in the database
+        clock = report_pdf.Clock(study.test_time, [], study.sampling_rate)
+    rep = interpretation_out(r, addenda_for(db, study.id))
+    data = report_pdf.build(study, loc.name, rep, clock, p.display)
+    audit.record(p.sub, "report.pdf", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"status": r.status, "rev": r.rev, "size": len(data)})
+    date = re.sub(r"[^0-9A-Za-z-]+", "-", study.test_date).strip("-")
+    name = f"EEG report {date}{' DRAFT' if r.status != 'signed' else ''}.pdf".replace("  ", " ")
+    return Response(data, media_type="application/pdf", headers={
+        "Content-Disposition": content_disposition(name),
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
 class SignIn(BaseModel):
     rev: int
 
@@ -163,7 +201,7 @@ def sign_interpretation(
     if not (r.sections or {}).get("impression", "").strip():
         raise HTTPException(422, "Write an impression before signing.")
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    digest = signed_hash(study.id, r.sections or {}, p.sub, now)
+    digest = signed_hash(study.id, r.sections or {}, p.sub, now, r.structured)
     res = db.execute(
         update(InterpretationReport)
         .where(InterpretationReport.study_id == study.id, InterpretationReport.rev == body.rev,
@@ -228,6 +266,7 @@ def list_templates(p: Principal = Depends(current_principal), db: Session = Depe
     return {
         "sections": [{"key": k, "label": label} for k, label in SECTIONS],
         "items": [template_out(t) for t in current_templates(db)],
+        "acns": acns.vocab_out(),
     }
 
 
