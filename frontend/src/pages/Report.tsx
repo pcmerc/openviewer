@@ -1,6 +1,7 @@
-import { ArrowLeft, Printer, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Download, Printer, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, type StudyReport } from "../api";
+import { api, type AcnsVocab, type StudyReport } from "../api";
+import { isEmptyStructured, patternTerm, seizureSummary } from "../components/StructuredFindings";
 import { commentColor, maskName } from "../components/ui";
 import { usePrefs } from "../prefs";
 import { navigate } from "../router";
@@ -23,9 +24,11 @@ export default function Report({ id }: { id: string }) {
   const [r, setR] = useState<StudyReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [withComments, setWithComments] = useState(true);
+  const [vocab, setVocab] = useState<AcnsVocab | null>(null);
 
   useEffect(() => {
     api.report(id).then(setR, (e: Error) => setErr(e.message));
+    api.reportTemplates().then((t) => setVocab(t.acns), () => {});
   }, [id]);
 
   const start = r ? recordingStartClock(r) : null;
@@ -71,6 +74,11 @@ export default function Report({ id }: { id: string }) {
             <input type="checkbox" checked={withComments} onChange={(e) => setWithComments(e.target.checked)} /> Include the comment list
           </label>
           <span className="faint">Contains patient information. Handle printed copies accordingly.</span>
+          {r.interpretation && (
+            <a className="btn" href={api.interpretationPdfUrl(r.id)} download title="The interpretation report as a PDF">
+              <Download size={16} /> PDF
+            </a>
+          )}
           <button className="btn primary" onClick={() => window.print()}>
             <Printer size={16} /> Print
           </button>
@@ -122,7 +130,7 @@ export default function Report({ id }: { id: string }) {
           </div>
         </section>
 
-        {r.interpretation && <Interpretation rep={r.interpretation} />}
+        {r.interpretation && <Interpretation rep={r.interpretation} vocab={vocab} study={r} />}
 
         {withComments && <section className="card report-section">
           <h2>Comments</h2>
@@ -176,8 +184,18 @@ export default function Report({ id }: { id: string }) {
   );
 }
 
-function Interpretation({ rep }: { rep: NonNullable<StudyReport["interpretation"]> }) {
+function Interpretation({ rep, vocab, study }: { rep: NonNullable<StudyReport["interpretation"]>; vocab: AcnsVocab | null; study: StudyReport }) {
   const draft = rep.status === "draft";
+  const s = rep.structured ?? {};
+  const L = (k: string, code: string | undefined) => vocab?.vocab[k]?.find((x) => x.code === code)?.label ?? code ?? "";
+  const bg = s.background ?? {};
+  const bgRows = (vocab?.background ?? []).filter((f) => f.field !== "asymmetry_side").map((f) => {
+    let v = L(f.vocab, bg[f.field] as string | undefined);
+    if (f.field === "symmetry" && v && bg.asymmetry_side && bg.symmetry !== "symmetric") v = `${v}, lower / slower on the ${bg.asymmetry_side}`;
+    if (f.field === "pdr" && bg.pdr_hz) v = v ? `${v}, ${bg.pdr_hz} Hz` : `${bg.pdr_hz} Hz`;
+    if (f.field === "sporadic" && bg.sporadic_location) v = v ? `${v}, ${bg.sporadic_location}` : bg.sporadic_location;
+    return [f.label, v] as const;
+  }).filter(([, v]) => v);
   return (
     <section className={`card report-section report-interp ${draft ? "draft" : ""}`}>
       <h2>
@@ -190,6 +208,58 @@ function Interpretation({ rep }: { rep: NonNullable<StudyReport["interpretation"
           <div className="report-interp-text">{rep.sections[k]}</div>
         </div>
       ))}
+      {vocab && !isEmptyStructured(s) && (
+        <div className="report-interp-sec">
+          <h3>Standardized findings (ACNS terminology)</h3>
+          {bgRows.length > 0 && (
+            <div className="report-grid">
+              {bgRows.map(([k, v]) => (
+                <div key={k} className="report-field"><div className="k">{k}</div><div className="v">{v}</div></div>
+              ))}
+            </div>
+          )}
+          {(s.patterns ?? []).length > 0 && (
+            <table className="tbl report-tbl" style={{ marginTop: 10 }}>
+              <thead><tr><th>Pattern</th><th>Location</th><th>Frequency</th><th>Prevalence</th><th>Duration</th><th>Evolution</th><th>Sharpness</th></tr></thead>
+              <tbody>
+                {s.patterns!.map((p, i) => (
+                  <tr key={i}>
+                    <td><b className="mono">{patternTerm(p)}</b> <span className="faint">{L("extent", p.extent)} {L("kind", p.kind).toLowerCase()}</span></td>
+                    <td>{p.location}</td>
+                    <td>{p.frequency_hz ? `${p.frequency_hz} Hz` : ""}</td>
+                    <td>{L("prevalence", p.prevalence)}</td>
+                    <td>{L("duration", p.duration)}</td>
+                    <td>{L("evolution", p.evolution)}</td>
+                    <td>{L("sharpness", p.sharpness)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+      {(s.seizures ?? []).length > 0 && (
+        <div className="report-interp-sec">
+          <h3>Seizure log</h3>
+          <div className="muted" style={{ marginBottom: 6 }}>{seizureSummary(s.seizures!)}</div>
+          <table className="tbl report-tbl">
+            <thead><tr><th>#</th><th>Start</th><th>Elapsed</th><th>End</th><th>Type</th><th>Onset</th><th>Clinical signs</th></tr></thead>
+            <tbody>
+              {s.seizures!.map((z, i) => (
+                <tr key={i}>
+                  <td>{i + 1}</td>
+                  <td className="mono">{fmtTime(study, z.start, "clock")}</td>
+                  <td className="mono">{fmtTime(study, z.start, "elapsed")}</td>
+                  <td className="mono">{z.end !== null ? fmtTime(study, z.end, "clock") : ""}</td>
+                  <td title={L("seizure", z.kind)}>{z.kind}</td>
+                  <td>{z.location}</td>
+                  <td className="report-text">{z.clinical}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {rep.status === "signed" ? (
         <div className={`report-sign ${rep.integrity === "mismatch" ? "bad" : ""}`}>
           {rep.integrity === "mismatch" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}

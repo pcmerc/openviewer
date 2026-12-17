@@ -27,6 +27,8 @@ Many clinicians can review and comment on the same study at the same time.
 | Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
 | Attached documents | Upload reports from other systems (or referral letters, scans) to a study: PDF, Word (.docx), PNG, JPEG or plain text, up to `OV_MAX_DOCUMENT_MB` (default 25). They sit at the top of the study's Report panel; drag files onto it or choose Upload. Anyone who can open the study can download them; clinicians and admins can upload. Only the uploader or an admin can delete one. The type is checked from the file's content and downloads are always attachments. Files are stored in the database (encrypted at rest with it), never in the watched folders, and follow the study if it moves to another folder. Uploads, downloads and deletions are audited without file names. |
+| Structured findings and seizure log | In the Report panel, **Standardized findings (ACNS)** records the background (symmetry, posterior dominant rhythm, predominant frequency, continuity, voltage, reactivity, variability, anterior-posterior gradient, sleep transients, sporadic epileptiform discharges) and rhythmic and periodic patterns (e.g. LPD+F, GRDA, SI-BIPD with location, frequency, prevalence, duration, evolution and sharpness) from pick-lists in standardized critical care EEG terminology. The **seizure log** lists each seizure (ESz, ECSz, ESE, ECSE, BIRDs or ictal-interictal continuum) with start, end, onset and clinical signs; **From comments** fills it from the study's seizure comments. **Write into Findings** turns it all into sentences. The structured findings are part of the signed content and its SHA-256. |
+| Report PDF | **PDF** in the Report panel (or on the printable page) downloads the interpretation as a PDF: patient and recording details, the report sections, the standardized findings, the seizure log, the signature with its SHA-256, and addenda. A draft is marked as not signed on every page. The file name holds no patient details; each download is audited (`report.pdf`). |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication (off, optional, required for admins, or required for everyone), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
@@ -66,6 +68,8 @@ backend/app/
   analysis.py     spectra and scalp maps
   detect.py       spike and seizure candidate search
   reporting.py    interpretation report sections, signing hash
+  acns.py         standardized terminology (structured findings, seizure log)
+  pdf.py          dependency-free PDF writer; report_pdf.py lays out the report
   documents.py    accepted types and safe names for attached documents
   scanner.py      polling indexer
   writeback.py    locked, atomic .lay comment write-back
@@ -75,7 +79,8 @@ backend/app/
 frontend/src/
   pages/          Studies, Review, Settings, Admin, Login
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
-                  AnalysisDialog, DetectionsPanel, ReportPanel, Documents
+                  AnalysisDialog, DetectionsPanel, ReportPanel, Documents,
+                  StructuredFindings, Notifications
 ```
 
 ## Authentication
@@ -243,7 +248,7 @@ two different locations are not followed.
   row per user and study every 5 min), report views, EDF exports (range and
   whether they were anonymized), snapshots, assignments, spectrum and map
   views, candidate searches and reviews, interpretation report views, edits,
-  signatures and addenda (which sections changed, never the text),
+  signatures, addenda and PDF downloads (which sections changed, never the text),
   document uploads, downloads and deletions (id, type, size and SHA-256,
   never the file name), two-factor events, comment changes and admin
   actions. A

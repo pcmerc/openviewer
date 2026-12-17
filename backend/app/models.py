@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -220,6 +221,8 @@ class InterpretationReport(Base):
     status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | signed
     template_name: Mapped[str] = mapped_column(String(80), default="")
     sections: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Structured findings in standardized terminology and the seizure log (see acns.py); {} when unused.
+    structured: Mapped[dict] = mapped_column(JSON, default=dict, server_default=text("'{}'"))
     rev: Mapped[int] = mapped_column(Integer, default=1)
     created_by_name: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
