@@ -53,7 +53,7 @@ def _cookie_session(p: Principal) -> None:
 
 def _allowed(db: Session) -> None:
     if mfa_policy(db, get_settings()) == "off":
-        raise HTTPException(403, "Two-step sign-in is turned off by your administrator.")
+        raise HTTPException(403, "Two-factor authentication is turned off by your administrator.")
 
 
 def _check_lock(row: UserMfa) -> None:
@@ -192,7 +192,7 @@ def disable(body: CodeIn, p: Principal = Depends(current_principal), db: Session
     """Turn off your own authenticator. Needs a current code (or a recovery code) and a policy that allows it."""
     _cookie_session(p)
     if mfa_mandatory(mfa_policy(db, get_settings()), p.roles):
-        raise HTTPException(403, "Your organisation requires two-step sign-in, so it can't be turned off.")
+        raise HTTPException(403, "Your organization requires two-factor authentication, so it can't be turned off.")
     row = db.get(UserMfa, p.sub, with_for_update=True)
     if row is None:
         raise HTTPException(409, "No authenticator is set up.")
