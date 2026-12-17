@@ -584,3 +584,14 @@ a.docs-name:hover { text-decoration: underline; }
 .mfa-policy-opt span { display: flex; flex-direction: column; gap: 2px; }
 .mfa-policy-opt small { color: var(--text-2); font-size: 12px; line-height: 1.35; }
 .mfa-policy-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+
+/* ---------- keyboard shortcuts ---------- */
+.modal.shortcuts { width: 760px; }
+.shortcuts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px 28px; }
+.shortcuts-grid h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
+.shortcuts-grid p { margin: 0 0 8px; font-size: 12.5px; }
+.shortcuts-grid dl { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.shortcuts-grid dl > div { display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: baseline; font-size: 13px; }
+.shortcuts-grid dd { margin: 0; color: var(--text-2); }
+.shortcuts-grid kbd { color: var(--text); white-space: nowrap; }
+.jump-select select { max-width: 120px; text-overflow: ellipsis; }
