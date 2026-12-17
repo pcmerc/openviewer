@@ -276,13 +276,21 @@ Images are published to **`ghcr.io/pcmerc/openviewer`** for `linux/amd64` and
 | --- | --- | --- |
 | Pull request | Tests, image build and vulnerability scan | none (nothing is published) |
 | Push to `main` | The same, then publish | `edge`, `sha-<commit>` |
-| Tag `vX.Y.Z` | The same, then publish and a GitHub Release | `X.Y.Z`, `X.Y`, `X` (from 1.0), `latest`, `sha-<commit>` |
+| Tag `vX.Y.Z` (made on merge when `VERSION` changes, or pushed by hand) | The same, then publish and a GitHub Release | `X.Y.Z`, `X.Y`, `X` (from 1.0), `latest`, `sha-<commit>` |
 
 Tags with a suffix (e.g. `v1.2.0-rc.1`) become pre-releases and do not move
 `latest`. Deploy a full version (`0.1.0`) or, better, a digest; avoid `latest`
 and `edge` in production.
 
-**Cutting a release:** merge to `main`, check CI is green, then tag the commit:
+**Cutting a release:** bump `VERSION` (`0.2.0`, or `0.2.0-rc.1` for a
+pre-release) in its own pull request and merge it. On that merge,
+`.github/workflows/tag-release.yml` tags the merge commit `v0.2.0` and starts
+CI on the tag, which publishes the image and the GitHub Release. CI checks on
+every pull request that `VERSION` is valid and doesn't go backwards; merging
+a `VERSION` that is already tagged does nothing.
+
+A tag pushed by hand still releases, as long as it points at a commit on
+`main`:
 
 ```bash
 git tag -a v0.2.0 -m "OpenViewer 0.2.0"
@@ -291,6 +299,9 @@ git tag -a v0.2.0 -m "OpenViewer 0.2.0"
 ```bash
 git push origin v0.2.0
 ```
+
+If a tag ruleset protects `v*` tags, allow GitHub Actions to create them, or
+the automatic tag is refused.
 
 The release notes list the image digest and tags, the commits since the last
 release, and the upgrade steps. The release also attaches

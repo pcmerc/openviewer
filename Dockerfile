@@ -5,7 +5,7 @@
 #   docker build -t openviewer .
 #   docker run --rm openviewer alembic upgrade head   # migrations (deploy step)
 #
-# Release images are built by .github/workflows/release.yml for linux/amd64
+# Release images are built by .github/workflows/ci.yml for linux/amd64
 # and linux/arm64 and published to ghcr.io/pcmerc/openviewer.
 
 # Base images can be pointed at a mirror (e.g. an ECR pull-through cache).
