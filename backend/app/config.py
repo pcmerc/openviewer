@@ -108,6 +108,7 @@ class Settings(BaseSettings):
     max_points_per_channel: int = 20000
     max_export_seconds: float = 7200.0  # longest segment one EDF export may contain
     annotation_text_max: int = 500
+    max_document_mb: int = 25  # largest file a reader may attach to a study
 
     static_dir: str = ""  # built frontend; empty disables static serving
 
@@ -145,6 +146,8 @@ class Settings(BaseSettings):
             raise ValueError(f"OV_MFA_POLICY must be one of {', '.join(MFA_POLICIES)}")
         if not 1 <= self.mfa_pending_minutes <= 60:
             raise ValueError("OV_MFA_PENDING_MINUTES must be between 1 and 60")
+        if not 1 <= self.max_document_mb <= 200:
+            raise ValueError("OV_MAX_DOCUMENT_MB must be between 1 and 200")
         if not 1 <= self.jwt_max_lifetime_minutes <= 24 * 60:
             raise ValueError("OV_JWT_MAX_LIFETIME_MINUTES must be between 1 and 1440")
         return self

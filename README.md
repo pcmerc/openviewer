@@ -24,6 +24,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
 | Comments | Categories (a standard list managed by admins), durations, author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
+| Attached documents | Upload reports from other systems (or referral letters, scans) to a study: PDF, Word (.docx), PNG, JPEG or plain text, up to `OV_MAX_DOCUMENT_MB` (default 25). They sit at the top of the study's Report panel; drag files onto it or choose Upload. Anyone who can open the study can download them; clinicians and admins can upload. Only the uploader or an admin can delete one. The type is checked from the file's content and downloads are always attachments. Files are stored in the database (encrypted at rest with it), never in the watched folders, and follow the study if it moves to another folder. Uploads, downloads and deletions are audited without file names. |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication (off, optional, required for admins, or required for everyone), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
@@ -63,15 +64,16 @@ backend/app/
   analysis.py     spectra and scalp maps
   detect.py       spike and seizure candidate search
   reporting.py    interpretation report sections, signing hash
+  documents.py    accepted types and safe names for attached documents
   scanner.py      polling indexer
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log
-  api/            HTTP routes (auth, studies/comments, detections, reports, admin)
+  api/            HTTP routes (auth, studies/comments, detections, reports, documents, admin)
 frontend/src/
   pages/          Studies, Review, Settings, Admin, Login
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
-                  AnalysisDialog, DetectionsPanel, ReportPanel
+                  AnalysisDialog, DetectionsPanel, ReportPanel, Documents
 ```
 
 ## Authentication
@@ -240,7 +242,9 @@ two different locations are not followed.
   whether they were anonymized), snapshots, assignments, spectrum and map
   views, candidate searches and reviews, interpretation report views, edits,
   signatures and addenda (which sections changed, never the text),
-  two-factor events, comment changes and admin actions. A
+  document uploads, downloads and deletions (id, type, size and SHA-256,
+  never the file name), two-factor events, comment changes and admin
+  actions. A
   database trigger makes the table append-only. Stream it to CloudWatch / S3
   Object Lock for long-term retention.
 * Multi-factor authentication, by an admin-chosen policy (choose "Required
@@ -427,3 +431,6 @@ order, depend on getting sample files to validate against:
   displayed yet.
 * Video synchronization.
 * Rate limiting is expected at the ALB / WAF.
+* Attached documents are not virus-scanned. Downloads are always attachments
+  with a type checked from the content, but scan them at the endpoint or add
+  a scanner (e.g. GuardDuty Malware Protection) if your policy requires it.

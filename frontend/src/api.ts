@@ -32,6 +32,23 @@ export interface MfaPolicyInfo {
   without_authenticator: number;
 }
 
+export interface StudyDocument {
+  id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  uploaded_by: string;
+  uploaded_at: string | null;
+  can_delete: boolean;
+}
+
+export interface StudyDocuments {
+  items: StudyDocument[];
+  can_upload: boolean;
+  max_mb: number;
+  accepted: string;
+}
+
 export interface AdminUser {
   id: string;
   name: string;
@@ -269,15 +286,19 @@ export function onMfaRequired(fn: Listener) {
   };
 }
 
-async function request<T>(method: string, url: string, body?: unknown, opts: { background?: boolean; signal?: AbortSignal } = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+async function request<T>(
+  method: string, url: string, body?: unknown,
+  opts: { background?: boolean; signal?: AbortSignal; headers?: Record<string, string> } = {},
+): Promise<T> {
+  const raw = body instanceof Blob; // a file, sent as it is
+  const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
+  if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
   if (method !== "GET") headers["X-CSRF-Token"] = csrfToken;
   if (opts.background) headers["X-OV-Background"] = "1";
   const res = await fetch(url, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     credentials: "same-origin",
     cache: "no-store",
     signal: opts.signal,
@@ -339,6 +360,14 @@ export const api = {
   mfaRecoveryCodes: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/recovery-codes", { code }),
   adminUsers: () => request<{ items: AdminUser[] }>("GET", "/api/admin/users"),
   adminMfaReset: (user: string) => request<{ ok: boolean }>("POST", "/api/admin/mfa-reset", { user }),
+  documents: (id: string) => request<StudyDocuments>("GET", `/api/studies/${encodeURIComponent(id)}/documents`),
+  uploadDocument: (id: string, file: File) =>
+    request<StudyDocument>("POST", `/api/studies/${encodeURIComponent(id)}/documents`, file, {
+      headers: { "X-Filename": encodeURIComponent(file.name) },
+    }),
+  deleteDocument: (id: string, doc: string) =>
+    request<void>("DELETE", `/api/studies/${encodeURIComponent(id)}/documents/${encodeURIComponent(doc)}`),
+  documentUrl: (id: string, doc: string) => `/api/studies/${encodeURIComponent(id)}/documents/${encodeURIComponent(doc)}`,
   mfaDisable: (code: string) => request<{ ok: boolean }>("POST", "/auth/mfa/disable", { code }),
   adminMfaPolicy: () => request<MfaPolicyInfo>("GET", "/api/admin/mfa-policy"),
   adminSetMfaPolicy: (policy: MfaPolicy) => request<MfaPolicyInfo>("PUT", "/api/admin/mfa-policy", { policy }),
