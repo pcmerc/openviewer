@@ -13,10 +13,23 @@ export interface Me {
   idle_timeout_minutes: number;
   mfa: {
     required: boolean; // signed in, but the second factor is still needed
-    method: "idp" | "totp" | "recovery" | "none" | null;
+    method: "idp" | "totp" | "recovery" | null; // how this session's second factor was given
     enrolled: boolean; // has an OpenViewer authenticator
     recovery_left: number;
+    policy: MfaPolicy;
+    mandatory: boolean; // the policy doesn't let this person turn it off
   };
+}
+
+/** Who needs a second factor: nobody, people who turned it on, those and administrators, everyone. */
+export type MfaPolicy = "off" | "optional" | "admins" | "required";
+
+export interface MfaPolicyInfo {
+  policy: MfaPolicy;
+  default: MfaPolicy; // OV_MFA_POLICY, used until an administrator chooses
+  updated_at: string | null;
+  updated_by: string | null;
+  without_authenticator: number;
 }
 
 export interface AdminUser {
@@ -326,6 +339,9 @@ export const api = {
   mfaRecoveryCodes: (code: string) => request<{ recovery_codes: string[] }>("POST", "/auth/mfa/recovery-codes", { code }),
   adminUsers: () => request<{ items: AdminUser[] }>("GET", "/api/admin/users"),
   adminMfaReset: (user: string) => request<{ ok: boolean }>("POST", "/api/admin/mfa-reset", { user }),
+  mfaDisable: (code: string) => request<{ ok: boolean }>("POST", "/auth/mfa/disable", { code }),
+  adminMfaPolicy: () => request<MfaPolicyInfo>("GET", "/api/admin/mfa-policy"),
+  adminSetMfaPolicy: (policy: MfaPolicy) => request<MfaPolicyInfo>("PUT", "/api/admin/mfa-policy", { policy }),
 
   studies: (f: StudyFilters, background = false) =>
     request<{ items: StudySummary[]; total: number; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> }>(

@@ -1,15 +1,23 @@
-"""Multi-factor authentication: the gate, authenticator set-up, codes, lockout, recovery, admin reset."""
+"""Multi-factor authentication with the "required" policy: the gate, authenticator set-up,
+codes, lockout, recovery, admin reset. The other policies are in test_mfa_policy.py."""
 
 import json
 from datetime import timedelta
 
+import pytest
+
 from app import mfa
 from app.models import UserMfa, UserSession
 
-from .conftest import totp_now, totp_secret
+from .conftest import server_policy, totp_now, totp_secret
 from .test_api import client, dev_login  # noqa: F401  (fixture)
 
 COOKIE = "__Host-ov_session"
+
+
+@pytest.fixture(autouse=True)
+def required(monkeypatch):
+    server_policy(monkeypatch, "required")
 
 
 def test_rfc6238_vectors(monkeypatch):
@@ -37,7 +45,8 @@ def test_enrol_then_sign_in_again(client):
 
     assert client.post("/auth/dev-login", json={"username": "alice", "groups": ["ov-user", "eeg-icu"]}).status_code == 204
     me = client.get("/api/me").json()
-    assert me["mfa"] == {"required": True, "method": None, "enrolled": False, "recovery_left": 0}
+    assert me["mfa"] == {"required": True, "method": None, "enrolled": False, "recovery_left": 0,
+                         "policy": "required", "mandatory": True}
     h = {"X-CSRF-Token": me["csrf_token"]}
     # Nothing but the second factor is open yet.
     for url in ("/api/studies", "/api/montages", "/api/categories"):
@@ -64,7 +73,8 @@ def test_enrol_then_sign_in_again(client):
     # A new session id is issued; the pre-MFA one is gone.
     assert client.cookies.get(COOKIE) != old_cookie
     me = client.get("/api/me").json()
-    assert me["mfa"] == {"required": False, "method": "totp", "enrolled": True, "recovery_left": 10}
+    assert me["mfa"] == {"required": False, "method": "totp", "enrolled": True, "recovery_left": 10,
+                         "policy": "required", "mandatory": True}
     assert client.get("/api/studies").status_code == 200
     assert client.post("/auth/mfa/setup", headers={"X-CSRF-Token": me["csrf_token"]}).status_code == 409
     from fastapi.testclient import TestClient

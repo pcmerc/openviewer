@@ -103,14 +103,14 @@ export default function App() {
         ) : me.mfa.required ? (
           <Mfa me={me} onDone={refresh} onLogout={logout} />
         ) : (
-          <Shell me={me} onLogout={logout} />
+          <Shell me={me} onLogout={logout} onAccountChange={refresh} />
         )}
       </div>
     </ToastProvider>
   );
 }
 
-function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
+function Shell({ me, onLogout, onAccountChange }: { me: Me; onLogout: () => void; onAccountChange: () => void }) {
   const route = useRoute();
   // Admin pages are shown to admins only; the server enforces the same rule.
   const isAdmin = me.roles.includes("admin");
@@ -154,7 +154,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         {route.name === "studies" && <Studies />}
         {route.name === "review" && <Review key={route.id} id={route.id} initialTime={route.t} />}
         {route.name === "report" && <Report key={route.id} id={route.id} />}
-        {route.name === "settings" && <Settings me={me} />}
+        {route.name === "settings" && <Settings me={me} onAccountChange={onAccountChange} />}
         {route.name === "admin" && (isAdmin ? <Admin /> : <Studies />)}
       </main>
       <IdleGuard minutes={me.idle_timeout_minutes} onTimeout={onLogout} />

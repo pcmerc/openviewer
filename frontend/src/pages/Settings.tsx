@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, type Me } from "../api";
-import { RecoveryCodes } from "./Mfa";
+import { Enrol, RecoveryCodes, SavedCodes } from "./Mfa";
 import { Ctl, Switch } from "../components/ui";
 import { DEFAULT_PREFS, HFFS, LFFS, resetPrefs, SENSITIVITIES, TIMEBASES, usePrefs } from "../prefs";
 
@@ -12,7 +12,7 @@ const MONTAGES = [
   ["reduced", "Reduced (left/right)"],
 ] as const;
 
-export default function Settings({ me }: { me: Me }) {
+export default function Settings({ me, onAccountChange }: { me: Me; onAccountChange: () => void }) {
   const [prefs, set] = usePrefs();
   const [tab, setTab] = useState<"display" | "eeg" | "account">("display");
 
@@ -111,7 +111,7 @@ export default function Settings({ me }: { me: Me }) {
             <Setting title="Automatic sign-out" desc="You are signed out after this period of inactivity.">
               <span className="tnum">{me.idle_timeout_minutes} minutes</span>
             </Setting>
-            <TwoFactor me={me} />
+            <TwoFactor me={me} onChange={onAccountChange} />
           </div>
         )}
         <p className="faint" style={{ fontSize: 12 }}>Preferences are stored in this browser only and contain no patient information.</p>
@@ -123,54 +123,108 @@ export default function Settings({ me }: { me: Me }) {
 const MFA_LABEL = {
   idp: "Confirmed by your organization's sign-in",
   totp: "Authenticator app",
-  recovery: "Recovery code (this session)",
-  none: "Not confirmed",
+  recovery: "Recovery code",
 } as const;
 
-function TwoFactor({ me }: { me: Me }) {
-  const [left, setLeft] = useState(me.mfa.recovery_left);
-  const [asking, setAsking] = useState(false);
+const POLICY_TEXT = {
+  off: "Turned off by your administrator.",
+  optional: "Optional. When it's on, signing in also asks for a code from your phone.",
+  admins: "Optional. When it's on, signing in also asks for a code from your phone.",
+  required: "Required by your organization.",
+} as const;
+
+function TwoFactor({ me, onChange }: { me: Me; onChange: () => void }) {
+  const m = me.mfa;
+  const [renewed, setRenewed] = useState<number | null>(null); // recovery codes left after getting new ones
+  const left = renewed ?? m.recovery_left;
+  const [mode, setMode] = useState<"" | "enrol" | "saved" | "renew" | "disable">("");
   const [code, setCode] = useState("");
   const [codes, setCodes] = useState<string[] | null>(null);
   const [err, setErr] = useState("");
-  const renew = async () => {
+  const [busy, setBusy] = useState(false);
+  const close = () => { setMode(""); setCode(""); setErr(""); };
+  const withCode = async (fn: (code: string) => Promise<void>) => {
     setErr("");
+    setBusy(true);
     try {
-      const r = await api.mfaRecoveryCodes(code);
-      setCodes(r.recovery_codes);
-      setLeft(r.recovery_codes.length);
-      setAsking(false);
-      setCode("");
+      await fn(code);
     } catch (e) {
       setErr((e as Error).message);
+      setCode("");
+    } finally {
+      setBusy(false);
     }
   };
+  const renew = () => withCode(async (c) => {
+    const r = await api.mfaRecoveryCodes(c);
+    setCodes(r.recovery_codes);
+    setRenewed(r.recovery_codes.length);
+    close();
+  });
+  const disable = () => withCode(async (c) => {
+    await api.mfaDisable(c);
+    close();
+    onChange();
+  });
+  const desc = m.mandatory ? POLICY_TEXT.required : POLICY_TEXT[m.policy];
+  const canEnrol = !m.enrolled && m.policy !== "off";
   return (
     <>
-      <Setting title="Two-factor authentication" desc="Required at every sign-in.">
-        <span>{me.mfa.method ? MFA_LABEL[me.mfa.method] : "—"}</span>
+      <Setting title="Two-factor authentication" desc={desc}>
+        <div className="mfa-renew">
+          {m.enrolled ? <span className="badge ok">On</span> : <span className="badge">Off</span>}
+          {canEnrol && !mode && <button className="btn sm primary" onClick={() => setMode("enrol")}>Turn on</button>}
+          {m.enrolled && !m.mandatory && !mode && <button className="btn sm" onClick={() => setMode("disable")}>Turn off</button>}
+        </div>
       </Setting>
-      {me.mfa.enrolled && (
+      {mode === "enrol" && (
+        <div className="setting mfa-renew-form">
+          <div className="mfa-inline">
+            <Enrol name={me.name} inline onEnabled={(c) => { setCodes(c); setMode("saved"); onChange(); }} />
+            <button className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={close}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {mode === "saved" && codes && (
+        <div className="setting mfa-renew-form">
+          <div className="mfa-inline">
+            <SavedCodes codes={codes} inline onDone={() => { setCodes(null); close(); }} />
+          </div>
+        </div>
+      )}
+      {m.method && (
+        <Setting title="This sign-in" desc="How your current session was confirmed.">
+          <span>{MFA_LABEL[m.method]}</span>
+        </Setting>
+      )}
+      {m.enrolled && (
         <Setting title="Recovery codes" desc="Each lets you sign in once without your phone. Getting new ones cancels the old ones.">
           <div className="mfa-renew">
             <span className="tnum">{left} left</span>
-            {!asking && !codes && <button className="btn sm" onClick={() => setAsking(true)}>Get new codes</button>}
+            {!mode && !codes && <button className="btn sm" onClick={() => setMode("renew")}>Get new codes</button>}
           </div>
         </Setting>
       )}
-      {asking && (
+      {(mode === "renew" || mode === "disable") && (
         <div className="setting mfa-renew-form">
-          <span>Enter a code from your authenticator app to confirm.</span>
-          <form onSubmit={(e) => { e.preventDefault(); renew(); }} className="mfa-code">
-            <input className="input mono" aria-label="6-digit code" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
-              value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} autoFocus />
-            <button className="btn primary sm" disabled={code.length !== 6}>Confirm</button>
-            <button type="button" className="btn ghost sm" onClick={() => { setAsking(false); setErr(""); }}>Cancel</button>
+          <span>
+            {mode === "renew"
+              ? "Enter a code from your authenticator app to confirm."
+              : "Enter a code from your authenticator app, or a recovery code, to turn two-factor authentication off."}
+          </span>
+          <form onSubmit={(e) => { e.preventDefault(); if (mode === "renew") renew(); else disable(); }} className="mfa-code">
+            <input className="input mono" aria-label={mode === "renew" ? "6-digit code" : "Code"} autoComplete="one-time-code"
+              inputMode={mode === "renew" ? "numeric" : "text"} maxLength={mode === "renew" ? 6 : 13} value={code} autoFocus
+              onChange={(e) => setCode(mode === "renew" ? e.target.value.replace(/\D/g, "") : e.target.value)} />
+            <button className={mode === "renew" ? "btn primary sm" : "btn danger sm"} disabled={busy || (mode === "renew" ? code.length !== 6 : code.trim().length < 6)}>
+              {mode === "renew" ? "Confirm" : "Turn off"}
+            </button>
+            <button type="button" className="btn ghost sm" onClick={close}>Cancel</button>
           </form>
           {err && <div className="error-banner">{err}</div>}
         </div>
       )}
-      {codes && (
+      {codes && mode !== "saved" && (
         <div className="setting mfa-renew-form">
           <span>Your new recovery codes. They are shown only now.</span>
           <RecoveryCodes codes={codes} />

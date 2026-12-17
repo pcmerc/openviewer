@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminStatus, type AdminUser, type AuditEvent, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
+import { api, type AdminStatus, type AdminUser, type AuditEvent, type MfaPolicy, type MfaPolicyInfo, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
 import { categoryColor, useToast } from "../components/ui";
 import { relTime } from "../time";
 
@@ -262,8 +262,74 @@ const AUDIT_ACTIONS = [
   "report.view", "report.create", "report.update", "report.sign", "report.addendum", "report.discard",
   "montage.create", "montage.update", "montage.delete",
   "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
-  "admin.users_view", "admin.mfa_reset",
+  "admin.users_view", "admin.mfa_reset", "admin.mfa_policy", "auth.mfa_disable",
 ];
+
+const POLICIES: { id: MfaPolicy; label: string; desc: string }[] = [
+  { id: "off", label: "Off", desc: "Nobody is asked for a second factor, and people can't set one up." },
+  { id: "optional", label: "Optional", desc: "People choose in Settings. Those who turn it on are asked at every sign-in." },
+  { id: "admins", label: "Required for admins", desc: "Optional for everyone else. Administrators must use it." },
+  { id: "required", label: "Required for everyone", desc: "Everyone is asked at every sign-in." },
+];
+
+function MfaPolicyPicker({ onChanged }: { onChanged: () => void }) {
+  const [info, setInfo] = useState<MfaPolicyInfo | null>(null);
+  const [choice, setChoice] = useState<MfaPolicy | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    api.adminMfaPolicy().then((r) => { setInfo(r); setChoice(r.policy); }, (e: Error) => toast(e.message, "warn"));
+  }, [toast]);
+  if (!info || !choice) return null;
+  const save = async () => {
+    const stricter = choice === "required" || choice === "admins";
+    const msg = choice === "off"
+      ? "Turn two-factor authentication off for everyone? People who set up an authenticator keep it, but aren't asked for a code until it's turned back on."
+      : stricter
+        ? `Change the policy to "${POLICIES.find((x) => x.id === choice)?.label}"? People it applies to who haven't set up an authenticator, you included, are asked to set one up on their next action.`
+        : "Change the two-factor policy?";
+    if (!confirm(msg)) return;
+    setBusy(true);
+    try {
+      const r = await api.adminSetMfaPolicy(choice);
+      setInfo(r);
+      toast("Two-factor policy saved");
+      onChanged();
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mfa-policy">
+      <b>Two-factor authentication</b>
+      <div className="faint" style={{ fontSize: 13 }}>
+        Applies to every sign-in method. People whose organization sign-in already confirms a second factor are never asked again.
+      </div>
+      <div className="mfa-policy-opts" role="radiogroup" aria-label="Two-factor policy">
+        {POLICIES.map((o) => (
+          <label key={o.id} className={`mfa-policy-opt${choice === o.id ? " on" : ""}`}>
+            <input type="radio" name="mfa-policy" checked={choice === o.id} onChange={() => setChoice(o.id)} />
+            <span>
+              <b>{o.label}</b>
+              <small>{o.desc}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div className="mfa-policy-foot">
+        <button className="btn primary sm" disabled={busy || choice === info.policy} onClick={save}>Save</button>
+        <span className="faint">
+          {info.updated_at
+            ? `Set by ${info.updated_by ?? "an administrator"} ${relTime(info.updated_at)}.`
+            : `Using the server default (${POLICIES.find((x) => x.id === info.default)?.label ?? info.default}).`}{" "}
+          {info.without_authenticator} {info.without_authenticator === 1 ? "person has" : "people have"} no OpenViewer authenticator.
+        </span>
+      </div>
+    </div>
+  );
+}
 
 function Users() {
   const [items, setItems] = useState<AdminUser[] | null>(null);
@@ -286,10 +352,11 @@ function Users() {
   if (!items) return err ? <div className="error-banner">{err}</div> : null;
   return (
     <div className="card">
+      <MfaPolicyPicker onChanged={load} />
       <div style={{ padding: "14px 16px 0" }}>
         <b>People who have signed in</b>
         <div className="faint" style={{ fontSize: 13 }}>
-          Two-factor authentication is required for everyone. People whose organization sign-in already confirms it don't need an OpenViewer authenticator.
+          Resetting someone's authenticator signs them out; they set up a new one if the policy requires it.
         </div>
       </div>
       <table className="tbl">

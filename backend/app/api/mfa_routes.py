@@ -1,6 +1,8 @@
-"""Second factor: set up an authenticator, enter a code, recovery codes, admin reset.
+"""Second factor: set up or turn off an authenticator, enter a code, recovery codes,
+and the administrators' MFA policy and authenticator reset.
 
-A session whose sign-in did not prove MFA can reach only these endpoints,
+Who needs a second factor follows the site policy (see ``auth.mfa_needed``). A
+session that needs one and hasn't given it can reach only these endpoints,
 ``/api/me`` and logout. Passing the second factor issues a new session id.
 Five wrong codes in a row lock the person's authenticator for 15 minutes.
 """
@@ -11,16 +13,30 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from typing import Literal
+
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
 from .. import mfa as M
-from ..auth import ROLE_ADMIN, Principal, aware, current_principal, require_roles, session_principal, upgrade_session
+from ..auth import (
+    MFA_DONE,
+    MFA_POLICY_KEY,
+    ROLE_ADMIN,
+    Principal,
+    aware,
+    current_principal,
+    mfa_mandatory,
+    mfa_policy,
+    require_roles,
+    session_principal,
+    upgrade_session,
+)
 from ..config import get_settings
 from ..db import get_db
-from ..models import KnownUser, UserMfa, UserSession
+from ..models import KnownUser, SiteSetting, UserMfa, UserSession
 from .auth_routes import _set_session_cookie
 
 router = APIRouter()
@@ -33,6 +49,11 @@ class CodeIn(BaseModel):
 def _cookie_session(p: Principal) -> None:
     if p.via_bearer:
         raise HTTPException(400, "not available with a bearer token")
+
+
+def _allowed(db: Session) -> None:
+    if mfa_policy(db, get_settings()) == "off":
+        raise HTTPException(403, "Two-step sign-in is turned off by your administrator.")
 
 
 def _check_lock(row: UserMfa) -> None:
@@ -65,7 +86,7 @@ def _accept_step(db: Session, row: UserMfa, step: int) -> bool:
 def _finish(db: Session, p: Principal, method: str, body: dict) -> JSONResponse:
     """Mark the session's second factor done (new session id) and answer."""
     resp = JSONResponse(body)
-    if p.mfa_pending:
+    if p.mfa not in MFA_DONE:
         sess = db.get(UserSession, p.session_hash)
         if sess is None:
             raise HTTPException(401, "authentication required")
@@ -79,6 +100,7 @@ def _finish(db: Session, p: Principal, method: str, body: dict) -> JSONResponse:
 def setup(p: Principal = Depends(session_principal), db: Session = Depends(get_db)):
     """Start setting up an authenticator: a new secret, shown once, until a code confirms it."""
     _cookie_session(p)
+    _allowed(db)
     row = db.get(UserMfa, p.sub)
     if row is not None and row.enabled:
         raise HTTPException(409, "An authenticator is already set up. Ask an administrator to reset it if you lost it.")
@@ -101,6 +123,7 @@ def setup(p: Principal = Depends(session_principal), db: Session = Depends(get_d
 def enable(body: CodeIn, p: Principal = Depends(session_principal), db: Session = Depends(get_db)):
     """Confirm the new authenticator with its first code. Returns recovery codes, once."""
     _cookie_session(p)
+    _allowed(db)
     row = db.get(UserMfa, p.sub, with_for_update=True)
     if row is None or row.enabled:
         raise HTTPException(409, "Start the set-up again.")
@@ -164,7 +187,76 @@ def regenerate_recovery(body: CodeIn, p: Principal = Depends(current_principal),
     return {"recovery_codes": codes}
 
 
+@router.post("/auth/mfa/disable")
+def disable(body: CodeIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Turn off your own authenticator. Needs a current code (or a recovery code) and a policy that allows it."""
+    _cookie_session(p)
+    if mfa_mandatory(mfa_policy(db, get_settings()), p.roles):
+        raise HTTPException(403, "Your organisation requires two-step sign-in, so it can't be turned off.")
+    row = db.get(UserMfa, p.sub, with_for_update=True)
+    if row is None:
+        raise HTTPException(409, "No authenticator is set up.")
+    if not row.enabled:  # a set-up that was never confirmed
+        db.delete(row)
+        db.commit()
+        return {"ok": True}
+    _check_lock(row)
+    if M.looks_like_recovery(body.code):
+        if M.hash_recovery(body.code, p.sub) not in (row.recovery_hashes or []):
+            raise _fail(db, p, row, "disable")
+    else:
+        step = M.verify_totp(M.decrypt_secret(row.secret_enc, p.sub), body.code, row.last_step or 0)
+        if step is None or not _accept_step(db, row, step):
+            raise _fail(db, p, row, "disable")
+        db.refresh(row)
+    db.delete(row)
+    db.commit()
+    audit.record(p.sub, "auth.mfa_disable", actor_name=p.display, ip=p.ip)
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ admin
+
+
+class PolicyIn(BaseModel):
+    policy: Literal["off", "optional", "admins", "required"]
+
+
+def _policy_out(db: Session) -> dict:
+    row = db.get(SiteSetting, MFA_POLICY_KEY)
+    s = get_settings()
+    return {
+        "policy": mfa_policy(db, s),
+        "default": s.mfa_policy,
+        "updated_at": aware(row.updated_at).isoformat() if row else None,
+        "updated_by": (row.value.get("by_name") or row.updated_by) if row else None,
+        "without_authenticator": _count_without(db),
+    }
+
+
+def _count_without(db: Session) -> int:
+    enabled = set(db.scalars(select(UserMfa.sub).where(UserMfa.enabled.is_(True))))
+    return sum(1 for sub in db.scalars(select(KnownUser.sub)) if sub not in enabled)
+
+
+@router.get("/api/admin/mfa-policy")
+def get_policy(p: Principal = Depends(require_roles(ROLE_ADMIN)), db: Session = Depends(get_db)):
+    return _policy_out(db)
+
+
+@router.put("/api/admin/mfa-policy")
+def set_policy(body: PolicyIn, p: Principal = Depends(require_roles(ROLE_ADMIN)), db: Session = Depends(get_db)):
+    """Choose who needs a second factor. Applies to open sessions on their next request."""
+    before = mfa_policy(db, get_settings())
+    row = db.get(SiteSetting, MFA_POLICY_KEY, with_for_update=True)
+    if row is None:
+        row = SiteSetting(key=MFA_POLICY_KEY)
+        db.add(row)
+    row.value = {"policy": body.policy, "by_name": p.display[:200]}
+    row.updated_at, row.updated_by = datetime.now(timezone.utc), p.sub
+    db.commit()
+    audit.record(p.sub, "admin.mfa_policy", actor_name=p.display, ip=p.ip, detail={"from": before, "to": body.policy})
+    return _policy_out(db)
 
 
 @router.get("/api/admin/users")

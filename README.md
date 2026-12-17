@@ -26,7 +26,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
-| Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication required for every sign-in, server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
+| Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication (off, optional, required for admins, or required for everyone), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
 | Roles | `admin` (audit log, system status, rescan, comment categories, report templates), `user` (review, comment, write and sign reports), `dev` (API access to system status only, no Admin page). |
 
 ## Architecture
@@ -143,7 +143,24 @@ With `OV_ALLOW_BEARER_TOKENS=true`, API clients may also send the custom JWT as
 
 ### Multi-factor authentication
 
-Every sign-in needs a second factor; there is no setting to turn this off.
+Admins choose who needs a second factor under **Admin → Users**:
+
+| Policy | Who is asked for a second factor |
+|---|---|
+| Off | Nobody. People can't set up an authenticator; existing ones are kept but not asked for. |
+| Optional (default) | People who turned on an authenticator in Settings → Account. |
+| Required for admins | As Optional, and every administrator. |
+| Required for everyone | Everyone. |
+
+Until an admin chooses, `OV_MFA_POLICY` applies (`off`, `optional`, `admins` or
+`required`; default `optional`). A change applies to open sessions on their
+next request: someone newly required is asked for a code, or to set up an
+authenticator, before they can continue. People can turn their own
+authenticator on in Settings → Account, and off again (with a current code or
+a recovery code) unless the policy requires it of them. Policy changes are
+audited.
+
+Where a second factor is needed:
 
 * **From the identity provider.** If the ID token (Cognito) or JWT (custom
   issuer) shows a multi-factor sign-in, nothing more is asked. That means an
@@ -153,24 +170,25 @@ Every sign-in needs a second factor; there is no setting to turn this off.
   `amr`, even when the user pool requires MFA, so add one with a
   pre-token-generation Lambda if you want Cognito MFA to count.
 * **Otherwise, OpenViewer's authenticator.** Until the second factor is done,
-  the session can only reach the two-factor step, `/api/me` and sign-out. It
-  expires after `OV_MFA_PENDING_MINUTES` (default 10). On first sign-in the
-  person scans a QR code into an authenticator app (TOTP, RFC 6238) and gets
+  the session can only reach the two-factor step, `/api/me` and sign-out. A
+  sign-in that stops there expires after `OV_MFA_PENDING_MINUTES` (default
+  10). When setting it up, the person scans a QR code into an authenticator app (TOTP, RFC 6238) and gets
   ten single-use recovery codes. After that, each sign-in asks for a code.
   Codes cannot be reused. Five wrong codes in a row lock the authenticator for
   15 minutes. Passing the step issues a new session id. People can get new
   recovery codes under Settings → Account. An admin can reset someone's
   authenticator (lost phone) under Admin → Users; that signs the person out
   everywhere. Admins cannot reset their own.
-* **Bearer tokens** (`OV_ALLOW_BEARER_TOKENS`) that don't show MFA keep only
-  the `dev` role (system status, no patient data). Reader and admin access by
-  token needs a token that shows MFA.
-* Development sign-in always uses OpenViewer's authenticator.
+* **Bearer tokens** (`OV_ALLOW_BEARER_TOKENS`) can't carry an OpenViewer code.
+  Where a second factor is needed, a token that doesn't show MFA keeps only the
+  `dev` role (system status, no patient data).
+* Development sign-in never counts as multi-factor; it follows the policy like
+  any other sign-in.
 
 Authenticator secrets are encrypted in the database with AES-GCM under
 `OV_MFA_SECRET_KEY`. Recovery codes are kept only as keyed hashes.
 `OV_MFA_SECRET_KEY` is 32 random bytes in base64 and is **required in
-production**; keep it in Secrets Manager like the database password:
+production**, whatever the policy (so it can be changed at any time); keep it in Secrets Manager like the database password:
 
 ```bash
 openssl rand -base64 32
@@ -225,10 +243,11 @@ two different locations are not followed.
   two-factor events, comment changes and admin actions. A
   database trigger makes the table append-only. Stream it to CloudWatch / S3
   Object Lock for long-term retention.
-* Multi-factor authentication for every sign-in: the identity provider's,
-  when its token shows it, otherwise OpenViewer's authenticator app.
-  Set-up, codes (accepted and refused), lockouts, recovery-code use and
-  admin resets are audited.
+* Multi-factor authentication, by an admin-chosen policy (choose "Required
+  for everyone" where your risk assessment calls for MFA): the identity
+  provider's, when its token shows it, otherwise OpenViewer's authenticator
+  app. Set-up, turning it off, codes (accepted and refused), lockouts,
+  recovery-code use, policy changes and admin resets are audited.
 * Automatic logoff after 15 minutes of inactivity, enforced on the server,
   with a 60-second warning in the UI. Background polling does not keep a
   session alive.

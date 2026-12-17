@@ -102,7 +102,8 @@ function Verify({ onDone }: { onDone: () => void }) {
   );
 }
 
-function Enrol({ name, onEnabled }: { name: string; onEnabled: (codes: string[]) => void }) {
+/** Set up an authenticator app: scan, confirm a code. At sign-in, or from Settings (``inline``). */
+export function Enrol({ name, onEnabled, inline }: { name: string; onEnabled: (codes: string[]) => void; inline?: boolean }) {
   const [setup, setSetup] = useState<{ secret: string; uri: string; issuer: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -134,8 +135,13 @@ function Enrol({ name, onEnabled }: { name: string; onEnabled: (codes: string[])
   };
   return (
     <>
-      <h1>Set up two-factor authentication</h1>
-      <p>OpenViewer needs a second step at every sign-in. Use an authenticator app on your phone, such as Microsoft Authenticator, Google Authenticator or 1Password.</p>
+      {!inline && <h1>Set up two-factor authentication</h1>}
+      <p>
+        {inline
+          ? "Once it's on, OpenViewer asks for a code from your phone each time you sign in."
+          : "Your organization requires a second step when you sign in to OpenViewer."}{" "}
+        Use an authenticator app on your phone, such as Microsoft Authenticator, Google Authenticator or 1Password.
+      </p>
       <div className="stack">
         <ol className="mfa-steps">
           <li>
@@ -160,19 +166,19 @@ function Enrol({ name, onEnabled }: { name: string; onEnabled: (codes: string[])
   );
 }
 
-function SavedCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+export function SavedCodes({ codes, onDone, inline }: { codes: string[]; onDone: () => void; inline?: boolean }) {
   const [ok, setOk] = useState(false);
   return (
     <>
-      <h1>Save your recovery codes</h1>
+      {inline ? <b>Save your recovery codes</b> : <h1>Save your recovery codes</h1>}
       <p>If you lose your phone, each of these codes lets you sign in once. They are shown only now.</p>
       <div className="stack">
         <RecoveryCodes codes={codes} />
         <label className="mfa-confirm">
           <input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} /> I've stored these codes somewhere safe
         </label>
-        <button className="btn primary" style={{ height: 42 }} disabled={!ok} onClick={onDone}>
-          Continue to OpenViewer
+        <button className={inline ? "btn primary" : "btn primary mfa-continue"} disabled={!ok} onClick={onDone}>
+          {inline ? "Done" : "Continue to OpenViewer"}
         </button>
       </div>
     </>

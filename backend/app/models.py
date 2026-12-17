@@ -263,6 +263,17 @@ class UserMfa(Base):
     recovery_hashes: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class SiteSetting(Base):
+    """Settings administrators change in the app (e.g. the MFA policy), one JSON value per key."""
+
+    __tablename__ = "site_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by: Mapped[str] = mapped_column(String(200), default="")
+
+
 class AuditEvent(Base):
     """Append-only access log (HIPAA §164.312(b)). Never updated or deleted by the app."""
 
@@ -326,5 +337,6 @@ class UserSession(Base):
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     auth_method: Mapped[str] = mapped_column(String(16), default="cognito", server_default="cognito")
-    # How the second factor was shown: "" (not yet: only MFA endpoints are open), idp, totp, recovery.
+    # How the second factor was shown: idp, totp or recovery; "" (needed but not yet
+    # given: only the MFA endpoints are open); "none" (not needed at sign-in).
     mfa: Mapped[str] = mapped_column(String(16), default="", server_default="")

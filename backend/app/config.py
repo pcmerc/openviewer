@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+MFA_POLICIES = ("off", "optional", "admins", "required")
 ASYMMETRIC_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"})
 
 
@@ -76,10 +77,17 @@ class Settings(BaseSettings):
     session_absolute_timeout_hours: int = 12
     cookie_secure: bool = True
 
-    # ---- Multi-factor authentication (always required) ----
+    # ---- Multi-factor authentication ----
+    # Who needs a second factor. Admins can change this in the Admin tab; this is
+    # the value used until they do:
+    #   off       nobody is asked; people can't set up an authenticator
+    #   optional  only people who turned on an authenticator in Settings
+    #   admins    as optional, and administrators always
+    #   required  everyone
+    mfa_policy: str = "optional"
     # A sign-in counts as multi-factor when the identity provider's token says so
-    # (an "amr" value or the "acr" value below). Otherwise OpenViewer asks for its
-    # own authenticator-app code (TOTP).
+    # (an "amr" value or the "acr" value below). Otherwise, where a second factor
+    # is needed, OpenViewer asks for its own authenticator-app code (TOTP).
     mfa_amr_values: list[str] = Field(default_factory=lambda: ["mfa", "hwk", "otp"])
     mfa_acr_values: list[str] = Field(default_factory=list)
     # 32 random bytes, base64: encrypts the authenticator secrets stored in the
@@ -133,6 +141,8 @@ class Settings(BaseSettings):
             from .mfa import decode_key  # noqa: PLC0415 - avoids an import cycle
 
             decode_key(self.mfa_secret_key)  # raises ValueError with a clear message
+        if self.mfa_policy not in MFA_POLICIES:
+            raise ValueError(f"OV_MFA_POLICY must be one of {', '.join(MFA_POLICIES)}")
         if not 1 <= self.mfa_pending_minutes <= 60:
             raise ValueError("OV_MFA_PENDING_MINUTES must be between 1 and 60")
         if not 1 <= self.jwt_max_lifetime_minutes <= 24 * 60:
