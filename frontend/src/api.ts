@@ -62,6 +62,7 @@ export interface AdminUser {
 
 export interface StudySummary {
   id: string;
+  patient_studies?: number; // how many studies this patient (by MRN) has that you can see
   location: { id: string; name: string };
   status: string;
   patient_name: string;
@@ -89,6 +90,15 @@ export interface StudyFilters {
   sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
   assigned: "" | "me" | "unassigned";
   report?: "" | "none" | "draft" | "signed";
+  patient?: string; // exact MRN: one patient's studies
+}
+
+export interface Dashboard {
+  counts: Partial<{ my_queue: number; unassigned: number; my_drafts: number; awaiting_signature: number; in_review: number; signed_7d: number }>;
+  turnaround_hours: number | null; // median, arrival to signed report, last 30 days
+  turnaround_n: number;
+  oldest_waiting: { id: string; hours: number } | null;
+  workload: { id: string; name: string; me: boolean; open: number; signed_30d: number }[];
 }
 
 export interface StudyCounts {
@@ -410,6 +420,10 @@ export const api = {
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
+  dashboard: (background = false) => request<Dashboard>("GET", "/api/dashboard", undefined, { background }),
+  allReaders: () => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", "/api/readers"),
+  bulkAssign: (studies: string[], reader: string | null) =>
+    request<{ updated: StudySummary[]; skipped: { id: string; reason: string }[] }>("POST", "/api/studies/bulk-assign", { studies, reader }),
   assign: (id: string, reader: string | null) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/assign`, { reader }),
   setReview: (id: string, state: ReviewState) => request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/review`, { state }),
   study: (id: string) => request<StudyDetail>("GET", `/api/studies/${encodeURIComponent(id)}`),

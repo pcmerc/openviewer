@@ -139,6 +139,7 @@ def list_studies(
     sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
     assigned: Literal["", "me", "unassigned"] = "",
     report: Literal["", "none", "draft", "signed"] = "",
+    patient: str = Query("", max_length=100),  # exact MRN: one patient's studies
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -153,6 +154,12 @@ def list_studies(
     stmt = select(Study).where(Study.location_id.in_(list(locs)))
     if not include_missing:
         stmt = stmt.where(Study.status != "missing")
+    # How many studies each patient (by MRN) has here, for the "N EEGs" link on each row.
+    per_patient: dict[str, int] = {}
+    for mrn in db.scalars(stmt.with_only_columns(Study.patient_id).where(Study.patient_id != "")):
+        per_patient[mrn] = per_patient.get(mrn, 0) + 1
+    if patient:
+        stmt = stmt.where(Study.patient_id == patient.strip())
     if q:
         like = f"%{q.replace('%', '').replace('_', '')}%"
         stmt = stmt.where(or_(Study.patient_name.ilike(like), Study.patient_id.ilike(like), Study.test_date.ilike(like)))
@@ -194,7 +201,7 @@ def list_studies(
     audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
     page = rows[offset: offset + limit]
     return {
-        "items": [study_summary(s, locs[s.location_id]) for s in page],
+        "items": [{**study_summary(s, locs[s.location_id]), "patient_studies": per_patient.get(s.patient_id, 1)} for s in page],
         "total": len(rows),
         "locations": all_locations,
         "counts": counts,

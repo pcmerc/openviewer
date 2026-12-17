@@ -39,7 +39,19 @@ export interface Prefs {
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
   studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
   viewPresets: ViewPreset[];
+  savedFilters: SavedFilter[]; // named study-list filters, this browser only
+  showDashboard: boolean;
   traceColors: "single" | "hemisphere"; // colour traces by left / right / midline
+}
+
+/** A named set of study-list filters. Never holds search text or an MRN, so no patient details. */
+export interface SavedFilter {
+  name: string;
+  location: string;
+  stage: "" | "in_progress" | "complete";
+  review: "" | "needs_review" | "in_review" | "reviewed";
+  assigned: "" | "me" | "unassigned";
+  report: "" | "none" | "draft" | "signed";
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -62,6 +74,8 @@ export const DEFAULT_PREFS: Prefs = {
   channelLayouts: {},
   studySort: "recent",
   viewPresets: [],
+  savedFilters: [],
+  showDashboard: true,
   traceColors: "single",
 };
 

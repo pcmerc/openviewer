@@ -595,3 +595,39 @@ a.docs-name:hover { text-decoration: underline; }
 .shortcuts-grid dd { margin: 0; color: var(--text-2); }
 .shortcuts-grid kbd { color: var(--text); white-space: nowrap; }
 .jump-select select { max-width: 120px; text-overflow: ellipsis; }
+
+/* Study list: overview, patient view, saved filters, bulk selection */
+.btn.ghost.on { color: var(--accent-2); background: var(--accent-soft); }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent-2); font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.linkish:hover { text-decoration: underline; }
+.dash { display: flex; flex-direction: column; gap: 8px; }
+.dash-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; }
+.dash-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.dash-tile:hover { border-color: var(--border-2); }
+.dash-tile.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.dash-tile.static { cursor: default; }
+.dash-tile .v { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+.dash-tile .k { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.dash-foot { display: flex; gap: 16px; flex-wrap: wrap; }
+.workload { width: 100%; border-collapse: collapse; font-size: 12px; }
+.workload th { text-align: left; font-weight: 550; color: var(--text-3); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.workload td { padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.workload tr.me td:first-child { font-weight: 600; }
+.workload td.tnum { white-space: nowrap; }
+.bar-cell { display: inline-block; width: 60px; height: 6px; border-radius: 3px; background: var(--border); margin-right: 8px; vertical-align: middle; overflow: hidden; }
+.bar-cell span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.patient-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius); background: var(--accent-soft); color: var(--text); }
+.patient-card .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.patient-card .sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+.chips.saved { align-items: center; }
+.chips.saved .chip { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px 0 11px; }
+.chip-btn, .chip-x { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.chip-x { display: inline-flex; padding: 3px; border-radius: 99px; opacity: .6; }
+.chip-x:hover { opacity: 1; background: var(--border); }
+.chip.dashed { border-style: dashed; }
+.save-filter { display: inline-flex; gap: 6px; }
+.check-all { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.study-row.checkable { grid-template-columns: 16px 38px 1fr auto; }
+.row-check { margin: 0; cursor: pointer; }
+.study-row.checked { background: var(--accent-soft); }
+.bulk-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; }
