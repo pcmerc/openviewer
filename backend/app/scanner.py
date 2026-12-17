@@ -25,7 +25,7 @@ from .formats import FormatError, open_recording, reader_for
 from .layfile import LayError, read_lay
 from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
-from .models import Annotation, Study, StudyPresence
+from .models import Annotation, Study, StudyDocument, StudyPresence
 from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
 
 log = logging.getLogger("openviewer.scanner")
@@ -207,17 +207,20 @@ def relink_moved_studies(db: Session, loc: Location) -> int:
     A study is identified by its path, so a move (for example from an
     in-progress folder to a completed folder once processing is done) makes
     the old entry "missing" and a new one appear. When a missing study that
-    has comments made in this app matches exactly one present study, the
-    present study's files are taken over by the original entry so its
-    comments, authors and history carry over.
+    has comments made in this app, or documents attached to it, matches
+    exactly one present study, the present study's files are taken over by
+    the original entry so its comments, documents, authors and history carry
+    over.
 
     A match is the same patient ID, test date and test time in the header
     or, failing that, a comment line this app wrote into the original file.
     Anything ambiguous is left alone.
     """
     with_comments = select(Annotation.study_id).where(Annotation.origin == "app", Annotation.deleted.is_(False))
+    with_documents = select(StudyDocument.study_id)
     gone = db.scalars(
-        select(Study).where(Study.location_id == loc.id, Study.status == "missing", Study.id.in_(with_comments))
+        select(Study).where(Study.location_id == loc.id, Study.status == "missing",
+                            Study.id.in_(with_comments) | Study.id.in_(with_documents))
     ).all()
     if not gone:
         return 0
@@ -280,6 +283,7 @@ def _take_over(db: Session, loc: Location, old: Study, new: Study) -> None:
             .values(study_id=old.id)
         )
         db.execute(delete(Annotation).where(Annotation.study_id == new.id))
+        db.execute(update(StudyDocument).where(StudyDocument.study_id == new.id).values(study_id=old.id))
         db.execute(delete(StudyPresence).where(StudyPresence.study_id == new.id))
         rel_path, last_growth = new.rel_path, new.last_growth_at
         db.execute(delete(Study).where(Study.id == new.id))

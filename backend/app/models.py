@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     JSON,
     BigInteger,
+    LargeBinary,
     Boolean,
     DateTime,
     Float,
@@ -228,6 +229,27 @@ class InterpretationReport(Base):
     signed_by_name: Mapped[str] = mapped_column(String(200), default="")
     signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     signed_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class StudyDocument(Base):
+    """A file a reader attached to a study, such as a report from another system.
+
+    Kept in the database (never in the watched study folders). The type is
+    worked out from the content, not trusted from the browser.
+    """
+
+    __tablename__ = "study_documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(100))
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)  # loaded only for downloads
+    uploaded_by_sub: Mapped[str] = mapped_column(String(200))
+    uploaded_by_name: Mapped[str] = mapped_column(String(200), default="")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ReportAddendum(Base):

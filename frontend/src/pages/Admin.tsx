@@ -258,6 +258,7 @@ const AUDIT_ACTIONS = [
   "auth.mfa_setup", "auth.mfa_enroll", "auth.mfa_verify", "auth.mfa_failed", "auth.mfa_recovery_codes",
   "study.list", "study.open", "study.view_data", "study.view_trends", "study.analysis", "study.access_denied",
   "study.review", "study.assign", "study.report", "study.export", "study.snapshot", "study.detect", "study.detection_review",
+  "study.document_upload", "study.document_download", "study.document_delete",
   "annotation.create", "annotation.update", "annotation.delete", "annotation.sync",
   "report.view", "report.create", "report.update", "report.sign", "report.addendum", "report.discard",
   "montage.create", "montage.update", "montage.delete",

@@ -5,6 +5,7 @@ import {
 } from "../api";
 import { navigate } from "../router";
 import { fmtTime, relTime } from "../time";
+import Documents from "./Documents";
 import { useToast } from "./ui";
 
 type Key = keyof ReportSections;
@@ -195,6 +196,7 @@ export default function ReportPanel({
       </div>
 
       <div className="side-body rp-body">
+        <Documents studyId={study.id} />
         {err && <div className="error-banner">{err}</div>}
         {conflict && (
           <div className="rp-conflict">
