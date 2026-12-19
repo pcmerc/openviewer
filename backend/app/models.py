@@ -223,7 +223,7 @@ class InterpretationReport(Base):
     __tablename__ = "interpretation_reports"
 
     study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
-    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | signed
+    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | submitted | signed
     template_name: Mapped[str] = mapped_column(String(80), default="")
     sections: Mapped[dict] = mapped_column(JSON, default=dict)
     # Structured findings in standardized terminology and the seizure log (see acns.py); {} when unused.
@@ -237,6 +237,20 @@ class InterpretationReport(Base):
     signed_by_name: Mapped[str] = mapped_column(String(200), default="")
     signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     signed_hash: Mapped[str] = mapped_column(String(64), default="")
+    # Co-signature: a trainee submits the report (status "submitted"), an attending
+    # co-signs it or returns it with a note. The author fields stay on the signed report.
+    author_sub: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    author_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewer_sub: Mapped[str] = mapped_column(String(200), default="", server_default="")  # the attending asked, if any
+    reviewer_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    returned_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    return_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    attestation: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Lower-cased text of the sections and standardized findings, for search across
+    # studies. NULL until it is first written (older rows are filled in at startup).
+    search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class StudyDocument(Base):
@@ -346,7 +360,7 @@ class Notification(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     user_sub: Mapped[str] = mapped_column(String(200), index=True)
-    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed
+    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed | cosign | returned
     study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
     annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     actor_name: Mapped[str] = mapped_column(String(200), default="")

@@ -1,4 +1,4 @@
-import { Activity, LayoutList, LogOut, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
+import { Activity, LayoutList, LogOut, Search as SearchIcon, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, onMfaRequired, onUnauthorized, setCsrfToken, type Me } from "./api";
 import Notifications from "./components/Notifications";
@@ -8,6 +8,7 @@ import Report from "./pages/Report";
 import Login from "./pages/Login";
 import Mfa from "./pages/Mfa";
 import Review from "./pages/Review";
+import Search, { forgetSearch } from "./pages/Search";
 import Settings from "./pages/Settings";
 import Studies from "./pages/Studies";
 import { usePrefs } from "./prefs";
@@ -73,6 +74,7 @@ export default function App() {
   useEffect(
     () =>
       onUnauthorized(() => {
+        forgetSearch();
         setMe((cur) => {
           if (cur) setExpired(true);
           return null;
@@ -85,6 +87,7 @@ export default function App() {
   useEffect(() => onMfaRequired(() => refresh()), [refresh]);
 
   const logout = useCallback(async () => {
+    forgetSearch();
     try {
       const r = await api.logout();
       setMe(null);
@@ -130,6 +133,9 @@ function Shell({ me, onLogout, onAccountChange }: { me: Me; onLogout: () => void
           <button className={route.name === "studies" || route.name === "review" || route.name === "report" ? "active" : ""} onClick={() => navigate("/")}>
             <LayoutList size={16} /> Studies
           </button>
+          <button className={route.name === "search" ? "active" : ""} onClick={() => navigate("/search")}>
+            <SearchIcon size={16} /> Search
+          </button>
           {isAdmin && (
             <button className={route.name === "admin" ? "active" : ""} onClick={() => navigate("/admin")}>
               <ShieldCheck size={16} /> Admin
@@ -154,8 +160,9 @@ function Shell({ me, onLogout, onAccountChange }: { me: Me; onLogout: () => void
       </header>
       <main className="main">
         {route.name === "studies" && <Studies />}
-        {route.name === "review" && <Review key={route.id} id={route.id} initialTime={route.t} />}
+        {route.name === "review" && <Review key={route.id} id={route.id} initialTime={route.t} initialPanel={route.panel} />}
         {route.name === "report" && <Report key={route.id} id={route.id} />}
+        {route.name === "search" && <Search me={me} />}
         {route.name === "settings" && <Settings me={me} onAccountChange={onAccountChange} />}
         {route.name === "admin" && (isAdmin ? <Admin /> : <Studies />)}
       </main>

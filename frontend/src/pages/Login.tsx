@@ -8,6 +8,7 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
   const [user, setUser] = useState("clinician");
   const [groups, setGroups] = useState("openviewer-user, eeg-icu");
   const [adminGroup, setAdminGroup] = useState("");
+  const [traineeGroup, setTraineeGroup] = useState("");
   const [err, setErr] = useState("");
   const params = new URLSearchParams(location.search);
   const loginError = params.get("login_error");
@@ -20,6 +21,7 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
         setMode(c.mode);
         if (c.dev_groups?.length) setGroups(c.dev_groups.join(", "));
         setAdminGroup(c.dev_admin_group ?? "");
+        setTraineeGroup(c.dev_trainee_group ?? "");
       })
       .catch(() => setMode("unconfigured"));
   }, []);
@@ -84,6 +86,7 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
                 <div className="faint" style={{ fontSize: 12 }}>
                   Prefilled with the user role and every location's group.
                   {adminGroup && <> Add <span className="mono">{adminGroup}</span> for the Admin page.</>}
+                  {traineeGroup && <> Add <span className="mono">{traineeGroup}</span> to sign in as a trainee, whose reports need a co-signature.</>}
                 </div>
               </div>
               {err && <div className="error-banner">{err}</div>}

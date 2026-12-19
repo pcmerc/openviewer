@@ -45,6 +45,7 @@ def app_env(tmp_path, study_root, monkeypatch):
         "OV_ADMIN_GROUPS": '["ov-admin"]',
         "OV_DEV_GROUPS": '["ov-dev"]',
         "OV_USER_GROUPS": '["ov-user"]',
+        "OV_TRAINEE_GROUPS": '["ov-trainee"]',
     }
     for k, v in env.items():
         monkeypatch.setenv(k, v)

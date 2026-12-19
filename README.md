@@ -17,8 +17,8 @@ Many clinicians can review and comment on the same study at the same time.
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
 | Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. Assign studies to a reader (only readers who can see the study's location are offered) and work from **My queue**; assignments are audited. |
-| Overview and patient view | An overview above the list counts your queue, unassigned studies, your draft reports, reports to sign and reports signed in the last 7 days; click a tile to filter the list. It also shows the median time from a study's arrival to its signed report (last 30 days), the longest-waiting study and each reader's open and signed work. Counts cover only locations you can access. **N EEGs** on a study opens every EEG for that patient (by MRN) that you can see. Save a set of filters under a name (search text is never saved). Tick several studies to assign them to a reader or unassign them at once; each change is audited. |
-| Notifications | The bell in the top bar counts unread notices: a study assigned to you, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
+| Overview and patient view | An overview above the list counts your queue, unassigned studies, your draft reports, reports to sign, trainee reports waiting for co-signature and reports signed in the last 7 days; click a tile to filter the list. It also shows the median time from a study's arrival to its signed report (last 30 days), the longest-waiting study and each reader's open and signed work. Counts cover only locations you can access. **N EEGs** on a study opens every EEG for that patient (by MRN) that you can see. Save a set of filters under a name (search text is never saved). Tick several studies to assign them to a reader or unassign them at once; each change is audited. |
+| Notifications | The bell in the top bar counts unread notices: a study assigned to you, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), a report sent to you to co-sign or returned to you, and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback (smooth scrolling 0.5–8×, or auto-paging: a new page every 1–10 s, waiting for data), timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts (press **?** for the full list). Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment, of all comments or one category (e.g. only seizures). Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view to compare a pinned page with the current one. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
@@ -30,10 +30,12 @@ Many clinicians can review and comment on the same study at the same time.
 | Video | Video recorded with a study plays in a window over the EEG, in step with it: click the EEG to see that moment, press Space to play both (at 0.5–8×, or sweeping across each page when auto-paging), **V** to show or hide it. A line on the EEG marks the moment on screen, and the timeline shows which stretches have video. MP4 and WebM files found beside the study are streamed as they are; a reader can correct the alignment, for one file or the whole study, and the correction is shared. See [Video](#video). |
 | Structured findings and seizure log | In the Report panel, **Standardized findings (ACNS)** records the background (symmetry, posterior dominant rhythm, predominant frequency, continuity, voltage, reactivity, variability, anterior-posterior gradient, sleep transients, sporadic epileptiform discharges) and rhythmic and periodic patterns (e.g. LPD+F, GRDA, SI-BIPD with location, frequency, prevalence, duration, evolution and sharpness) from pick-lists in standardized critical care EEG terminology. The **seizure log** lists each seizure (ESz, ECSz, ESE, ECSE, BIRDs or ictal-interictal continuum) with start, end, onset and clinical signs; **From comments** fills it from the study's seizure comments. **Write into Findings** turns it all into sentences. The structured findings are part of the signed content and its SHA-256. |
 | Report PDF | **PDF** in the Report panel (or on the printable page) downloads the interpretation as a PDF: patient and recording details, the report sections, the standardized findings, the seizure log, the signature with its SHA-256, and addenda. A draft is marked as not signed on every page. The file name holds no patient details; each download is audited (`report.pdf`). |
+| Trainee co-signature | People in a trainee group (`OV_TRAINEE_GROUPS`: residents, fellows) read and write reports like any reader but cannot sign. They **Send for co-signature**, optionally to a named attending, and can recall the report until it is signed. An attending (any reader who is not a trainee) sees it under **To co-sign** on the overview and in the study list, is notified, and then co-signs it (with a statement that becomes part of the signed report), changes the text first, or returns it with a note. The signed report, its PDF and the printable page name both people. The trainee, the time it was sent and the statement are covered by the signature's SHA-256. See [Trainees and co-signature](#trainees-and-co-signature). |
+| Search | **Search** in the top bar finds comments, report text, standardized findings, the seizure log and addenda across every study you can access. Every word (or "quoted phrase") has to appear in the same comment or the same report; results are grouped by study, newest recording first, with the matching passage highlighted. A comment opens the recording at that moment, a report opens the study with its report. The words you search for are sent in the request body, never in a URL, and are never logged, audited or stored in the browser. |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication (off, optional, required for admins, or required for everyone), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
-| Roles | `admin` (audit log, system status, rescan, comment categories, report templates), `user` (review, comment, write and sign reports), `dev` (API access to system status only, no Admin page). |
+| Roles | `admin` (audit log, system status, rescan, comment categories, report templates), `user` (review, comment, write and sign reports), `trainee` (a `user` whose reports need an attending's co-signature), `dev` (API access to system status only, no Admin page). |
 
 ## Architecture
 
@@ -68,7 +70,7 @@ backend/app/
   eeg.py          montages, filters, decimation, trends
   analysis.py     spectra and scalp maps
   detect.py       spike and seizure candidate search
-  reporting.py    interpretation report sections, signing hash
+  reporting.py    interpretation report sections, signing hash, search text
   acns.py         standardized terminology (structured findings, seizure log)
   pdf.py          dependency-free PDF writer; report_pdf.py lays out the report
   documents.py    accepted types and safe names for attached documents
@@ -77,9 +79,9 @@ backend/app/
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log
-  api/            HTTP routes (auth, studies/comments, detections, reports, documents, videos, admin)
+  api/            HTTP routes (auth, studies/comments, detections, reports, documents, videos, search, admin)
 frontend/src/
-  pages/          Studies, Review, Settings, Admin, Login
+  pages/          Studies, Review, Search, Settings, Admin, Login
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
                   AnalysisDialog, DetectionsPanel, ReportPanel, Documents,
                   StructuredFindings, Notifications, VideoPanel
@@ -104,7 +106,8 @@ configured.
    sign-out URL `https://<host>/`. A client secret is optional (PKCE is always
    used); if set, provide it from Secrets Manager.
 4. Set the `OV_COGNITO_*` variables (see `deploy/env.example`) and map groups
-   to roles with `OV_ADMIN_GROUPS`, `OV_USER_GROUPS` and `OV_DEV_GROUPS`.
+   to roles with `OV_ADMIN_GROUPS`, `OV_USER_GROUPS`, `OV_TRAINEE_GROUPS` and
+   `OV_DEV_GROUPS`.
 
 The browser never sees tokens: the server exchanges the code, verifies the ID
 token (signature via the pool's JWKS, issuer, audience, expiry, `token_use`,
@@ -297,13 +300,42 @@ Viewing and alignment are audited (`video.view`, `video.align`). Set
 `OV_VIDEO_ENABLED=false` to turn the feature off. Behind a reverse proxy,
 allow long-lived responses and do not buffer them to disk.
 
+### Trainees and co-signature
+
+Put residents and fellows in a group listed in `OV_TRAINEE_GROUPS` (default
+`openviewer-trainee`). A trainee is a reader: the group gives the `user` role
+too, and location access works as for everyone else. The difference is in
+signing:
+
+* A trainee cannot sign. **Send for co-signature** locks the draft for them
+  and marks the study **To co-sign**. They may name an attending, who is
+  notified; with nobody named, the study's assigned reader is notified if
+  that person can sign. Any attending who can see the study can co-sign it.
+* The attending can change the text, then **Co-sign**, or **Return** the
+  report with a note. A returned report is a draft again and the trainee is
+  notified. The trainee (or an admin) can **Recall** a report that has not
+  been signed yet.
+* Nobody co-signs their own report, including someone who was a trainee when
+  they sent it.
+* The statement offered at co-signature comes from `OV_COSIGN_ATTESTATION`;
+  the attending can edit it. It is stored with the report and covered by the
+  signature hash, together with the trainee and the time the report was sent.
+* An attending who signs an ordinary draft (one that is not waiting for
+  co-signature) signs it as their own report, as before.
+
+Whether someone is a trainee is read from their groups at sign-in, so moving
+a person out of the trainee group takes effect the next time they sign in.
+
 ## HIPAA-relevant controls
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
   row per user and study every 5 min), report views, EDF exports (range and
   whether they were anonymized), snapshots, assignments, spectrum and map
   views, candidate searches and reviews, interpretation report views, edits,
+  submissions for co-signature, recalls, returns (never the note),
   signatures, addenda and PDF downloads (which sections changed, never the text),
+  searches across studies (how many words and how many studies matched, never
+  the words),
   video viewing and alignment (never the file name),
   document uploads, downloads and deletions (id, type, size and SHA-256,
   never the file name), two-factor events, comment changes and admin
@@ -505,6 +537,9 @@ order, depend on getting sample files to validate against:
   displayed yet.
 * Video in formats browsers can't play (AVI, ASF, WMV, MPEG) is not converted;
   it has to be converted to MP4 or WebM before OpenViewer can show it.
+* Search matches text as typed (no stemming or synonyms) by scanning comments
+  and report text. That is fast for tens of thousands of studies; a very
+  large archive would want a PostgreSQL trigram or full-text index.
 * Rate limiting is expected at the ALB / WAF.
 * Attached documents are not virus-scanned. Downloads are always attachments
   with a type checked from the content, but scan them at the endpoint or add

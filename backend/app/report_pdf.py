@@ -58,17 +58,19 @@ def _utc(iso: str | None) -> str:
 
 def build(study, loc_name: str, rep: dict, clock: Clock, generated_by: str) -> bytes:
     draft = rep["status"] != "signed"
+    waiting = rep["status"] == "submitted"
+    mark = "AWAITING CO-SIGNATURE, NOT SIGNED" if waiting else "DRAFT, NOT SIGNED"
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     who = study.patient_name or "Patient"
     doc = Document(
         title=f"EEG report {study.test_date}".strip(),
-        header=f"EEG report  |  {who}  |  MRN {study.patient_id or '-'}" + ("  |  DRAFT, NOT SIGNED" if draft else ""),
+        header=f"EEG report  |  {who}  |  MRN {study.patient_id or '-'}" + (f"  |  {mark}" if draft else ""),
         footer=f"OpenViewer  |  study {study.id[:8]}  |  generated {now} by {generated_by}",
     )
     doc.space(6)
     doc.text(54, doc.y - 18, "EEG report", "F2", 20)
     if draft:
-        doc.text(190, doc.y - 18, "DRAFT - NOT SIGNED", "F2", 12, RED)
+        doc.text(190, doc.y - 18, mark.replace(",", " -"), "F2", 12, RED)
     doc.space(30)
 
     doc.heading("Patient")
@@ -137,11 +139,21 @@ def build(study, loc_name: str, rep: dict, clock: Clock, generated_by: str) -> b
         )
 
     doc.heading("Signature")
-    if draft:
+    if waiting:
+        doc.paragraph("This report has not been signed. It is waiting for an attending's co-signature.", "F2", 10, color=RED)
+        doc.paragraph(f"Prepared by {rep.get('author') or '-'} (trainee) and sent for co-signature on "
+                      f"{_utc(rep.get('submitted_at'))}.")
+    elif draft:
         doc.paragraph("This report has not been signed.", "F2", 10, color=RED)
         doc.paragraph(f"Last changed by {rep.get('updated_by') or '-'} on {_utc(rep.get('updated_at'))}.")
     else:
-        doc.paragraph(f"Electronically signed by {rep.get('signed_by')} on {_utc(rep.get('signed_at'))}.", "F2")
+        if rep.get("author"):
+            doc.paragraph(f"Prepared by {rep['author']} (trainee), sent for co-signature on {_utc(rep.get('submitted_at'))}.")
+            doc.paragraph(f"Electronically co-signed by {rep.get('signed_by')} on {_utc(rep.get('signed_at'))}.", "F2")
+            if rep.get("attestation"):
+                doc.paragraph(f"Attending statement: {rep['attestation']}")
+        else:
+            doc.paragraph(f"Electronically signed by {rep.get('signed_by')} on {_utc(rep.get('signed_at'))}.", "F2")
         if rep.get("integrity") == "mismatch":
             doc.paragraph("Warning: the report no longer matches what was signed.", "F2", 10, color=RED)
         doc.paragraph(f"SHA-256 {rep.get('hash')}", "F3", 8)

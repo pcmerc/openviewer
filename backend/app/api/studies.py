@@ -16,7 +16,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
+from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
 from ..config import get_settings
 from ..db import get_db
 from ..eeg import (
@@ -121,7 +121,7 @@ def study_summary(s: Study, loc: Location) -> dict:
             "by": s.assigned_by_name or None,
             "at": s.assigned_at.isoformat() if s.assigned_at else None,
         } if s.assigned_sub else None,
-        "report": s.report_state or None,  # None | draft | signed
+        "report": s.report_state or None,  # None | draft | submitted | signed
         "videos": (s.video_count or 0) if get_settings().video_enabled else 0,  # video files a browser can play
     }
 
@@ -135,7 +135,7 @@ def list_studies(
     review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
     sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
     assigned: Literal["", "me", "unassigned"] = "",
-    report: Literal["", "none", "draft", "signed"] = "",
+    report: Literal["", "none", "draft", "submitted", "signed"] = "",
     patient: str = Query("", max_length=100),  # exact MRN: one patient's studies
     include_missing: bool = False,
     limit: int = Query(200, ge=1, le=1000),
@@ -174,6 +174,7 @@ def list_studies(
         "mine": sum(1 for s in rows if s.assigned_sub == p.sub and needs(s)),
         "unassigned": sum(1 for s in rows if not s.assigned_sub and needs(s)),
         "report_draft": sum(1 for s in rows if s.report_state == "draft"),
+        "report_submitted": sum(1 for s in rows if s.report_state == "submitted"),
     }
     if assigned == "me":
         rows = [s for s in rows if s.assigned_sub == p.sub]
@@ -239,6 +240,15 @@ def eligible_readers(db: Session, loc: Location) -> list[KnownUser]:
     return out
 
 
+def _is_trainee(u: KnownUser) -> bool:
+    return ROLE_TRAINEE in roles_for(list(u.groups or []), get_settings())
+
+
+def eligible_cosigners(db: Session, loc: Location) -> list[KnownUser]:
+    """Readers who can see the location and may sign a report (not trainees)."""
+    return [u for u in eligible_readers(db, loc) if not _is_trainee(u)]
+
+
 @router.get("/studies/{study_id}/readers")
 def list_readers(
     study_id: str, request: Request,
@@ -246,7 +256,8 @@ def list_readers(
 ):
     """Who the study can be assigned to: readers who can see its location (as of their last sign-in)."""
     study, loc = load_study(db, request, p, study_id)
-    return {"items": [{"id": u.sub, "name": u.name, "me": u.sub == p.sub} for u in eligible_readers(db, loc)]}
+    return {"items": [{"id": u.sub, "name": u.name, "me": u.sub == p.sub, "trainee": _is_trainee(u)}
+                      for u in eligible_readers(db, loc)]}
 
 
 class AssignIn(BaseModel):

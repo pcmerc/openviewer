@@ -25,6 +25,12 @@ export function ReviewBadge({ s }: { s: StudySummary }) {
         <FileCheck2 size={11} /> Signed
       </span>
     );
+  if (s.report === "submitted")
+    return (
+      <span className="badge warn" title="A trainee's report is waiting for an attending's co-signature">
+        <FilePenLine size={11} /> To co-sign
+      </span>
+    );
   if (s.report === "draft")
     return (
       <span className="badge warn" title="Report started, not signed yet">
@@ -56,6 +62,14 @@ function DashboardStrip({ d, view, onView, onOpen }: { d: Dashboard; view: View;
     { k: "Unassigned", n: c.unassigned, v: { assigned: "unassigned", review: "needs_review" }, title: "Waiting for a reader: not assigned, not reviewed yet" },
     { k: "My drafts", n: c.my_drafts, v: { assigned: "me", report: "draft" }, title: "Your studies with a report started but not signed" },
     { k: "To sign", n: c.awaiting_signature, v: { report: "draft" }, title: "Reports started but not signed yet" },
+    ...(c.awaiting_cosign || d.trainee || view.report === "submitted"
+      ? [{
+          k: d.trainee ? "Awaiting co-sign" : "To co-sign", n: c.awaiting_cosign, v: { report: "submitted" } as Partial<View>,
+          title: d.trainee
+            ? `Reports waiting for an attending's co-signature (${c.my_submitted ?? 0} yours${c.returned_to_me ? `; ${c.returned_to_me} returned to you as a draft` : ""})`
+            : `Trainee reports waiting for an attending's co-signature (${c.cosign_for_me ?? 0} sent to you)`,
+        }]
+      : []),
     { k: "Signed 7 d", n: c.signed_7d, v: { report: "signed" }, title: "Reports signed in the last 7 days (the filter shows all signed reports)" },
   ];
   return (
@@ -348,6 +362,11 @@ export default function Studies() {
             {(counts.report_draft || reportF === "draft") ? (
               <button className={`chip ${reportF === "draft" ? "on" : ""}`} onClick={() => setReportF((f) => (f === "draft" ? "" : "draft"))} title="Studies with a report started but not signed">
                 Draft reports <span className="chip-n">{counts.report_draft ?? 0}</span>
+              </button>
+            ) : null}
+            {(counts.report_submitted || reportF === "submitted") ? (
+              <button className={`chip ${reportF === "submitted" ? "on" : ""}`} onClick={() => setReportF((f) => (f === "submitted" ? "" : "submitted"))} title="Trainee reports waiting for an attending's co-signature">
+                To co-sign <span className="chip-n">{counts.report_submitted ?? 0}</span>
               </button>
             ) : null}
           </div>

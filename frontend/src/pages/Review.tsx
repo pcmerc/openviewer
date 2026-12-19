@@ -31,7 +31,7 @@ function fmtGap(d: number): string {
   return a < 0.5 ? "same time as pinned" : `${txt} ${d > 0 ? "after" : "before"} pinned`;
 }
 
-export default function Review({ id, initialTime }: { id: string; initialTime?: number }) {
+export default function Review({ id, initialTime, initialPanel }: { id: string; initialTime?: number; initialPanel?: "report" }) {
   const [prefs, setPrefs] = usePrefs();
   const [study, setStudy] = useState<StudyDetail | null>(null);
   const [err, setErr] = useState("");
@@ -41,7 +41,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const [cursor, setCursor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [showSide, setShowSide] = useState(true);
-  const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">("comments");
+  const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">(initialPanel ?? "comments");
   const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
   const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
   const [analysis, setAnalysis] = useState(false);
@@ -540,7 +540,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         </button>
         <button
           className={`btn icon ${showSide && sideTab === "report" ? "active" : ""}`}
-          title={study.report === "signed" ? "Report (signed)" : study.report === "draft" ? "Report (draft)" : "Write the report"}
+          title={study.report === "signed" ? "Report (signed)" : study.report === "submitted" ? "Report (awaiting co-signature)" : study.report === "draft" ? "Report (draft)" : "Write the report"}
           aria-label="Toggle report"
           onClick={() => {
             setSideTab("report");
@@ -548,7 +548,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
           }}
         >
           <FilePenLine size={17} />
-          {study.report === "draft" && <span className="icon-dot" />}
+          {(study.report === "draft" || study.report === "submitted") && <span className="icon-dot" />}
         </button>
       </div>
 

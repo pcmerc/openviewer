@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import acns
 from .acns import is_empty
 from .auth import aware
 from .models import InterpretationReport, ReportAddendum, ReportTemplate
@@ -50,11 +51,15 @@ def stamp(dt: datetime) -> str:
     return aware(dt).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def signed_hash(study_id: str, sections: dict, signed_by_sub: str, signed_at: datetime, structured: dict | None = None) -> str:
+def signed_hash(
+    study_id: str, sections: dict, signed_by_sub: str, signed_at: datetime, structured: dict | None = None,
+    *, author_sub: str = "", submitted_at: datetime | None = None, attestation: str = "",
+) -> str:
     """SHA-256 over the signed content, so later tampering with the row can be detected.
 
-    Structured findings are included only when there are any, so reports signed
-    before they existed keep their hash.
+    Structured findings are included only when there are any, and the trainee
+    and attestation only on a co-signed report, so reports signed before either
+    existed keep their hash.
     """
     doc = {
         "study": study_id,
@@ -64,7 +69,64 @@ def signed_hash(study_id: str, sections: dict, signed_by_sub: str, signed_at: da
     }
     if not is_empty(structured):
         doc["structured"] = structured
+    if author_sub:
+        doc["cosign"] = {
+            "author": author_sub,
+            "submitted_at": stamp(submitted_at) if submitted_at else "",
+            "attestation": attestation,
+        }
     return hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def report_hash(r: InterpretationReport, signed_by_sub: str, signed_at: datetime, attestation: str | None = None) -> str:
+    """The hash for a report row as signed by this person at this time."""
+    return signed_hash(
+        r.study_id, r.sections or {}, signed_by_sub, signed_at, r.structured,
+        author_sub=r.author_sub or "", submitted_at=r.submitted_at,
+        attestation=r.attestation or "" if attestation is None else attestation,
+    )
+
+
+def structured_text(structured: dict | None) -> str:
+    """The standardized findings in words, one finding per line (for search and snippets)."""
+    s = structured or {}
+    if acns.is_empty(s):
+        return ""
+    lines = []
+    bg = s.get("background") or {}
+    for field, vocab, lbl in acns.BACKGROUND_FIELDS:
+        v = acns.label(vocab, bg.get(field) or "")
+        if v:
+            lines.append(f"{lbl}: {v}")
+    if bg.get("pdr_hz"):
+        lines.append(f"Posterior dominant rhythm: {bg['pdr_hz']:g} Hz")
+    if bg.get("sporadic_location"):
+        lines.append(f"Sporadic epileptiform discharges: {bg['sporadic_location']}")
+    for p in s.get("patterns") or []:
+        parts = [acns.pattern_term(p), acns.label("extent", p.get("extent", "")), acns.label("kind", p.get("kind", "")).lower(),
+                 p.get("location", ""), f"{p['frequency_hz']:g} Hz" if p.get("frequency_hz") else ""]
+        parts += [acns.label(k, p.get(k, "")) for k in ("prevalence", "duration", "evolution", "sharpness")]
+        lines.append(" ".join(x for x in parts if x))
+    for z in s.get("seizures") or []:
+        parts = [z.get("kind", ""), acns.label("seizure", z.get("kind", "")), z.get("location", ""), z.get("clinical", "")]
+        lines.append(" ".join(x for x in parts if x))
+    return "\n".join(lines)
+
+
+def search_text(sections: dict | None, structured: dict | None) -> str:
+    """What cross-study search matches for a report: its sections, then its standardized findings."""
+    parts = [(sections or {}).get(k, "") for k in SECTION_KEYS] + [structured_text(structured)]
+    return "\n".join(p for p in parts if p).lower()
+
+
+def backfill_search_text(db: Session) -> int:
+    """Fill in the search text of reports written before search existed. Safe to run on every start."""
+    rows = list(db.scalars(select(InterpretationReport).where(InterpretationReport.search_text.is_(None))))
+    for r in rows:
+        r.search_text = search_text(r.sections, r.structured)
+    if rows:
+        db.commit()
+    return len(rows)
 
 
 def current_templates(db: Session) -> list[ReportTemplate]:
@@ -87,7 +149,7 @@ def interpretation_out(r: InterpretationReport | None, addenda: list[ReportAdden
     signed = r.status == "signed"
     integrity = None
     if signed and r.signed_at is not None:
-        ok = signed_hash(r.study_id, r.sections or {}, r.signed_by_sub, r.signed_at, r.structured) == r.signed_hash
+        ok = report_hash(r, r.signed_by_sub, r.signed_at) == r.signed_hash
         integrity = "verified" if ok else "mismatch"
     return {
         "status": r.status,
@@ -103,6 +165,14 @@ def interpretation_out(r: InterpretationReport | None, addenda: list[ReportAdden
         "signed_at": stamp(r.signed_at) if signed and r.signed_at else None,
         "hash": r.signed_hash or None,
         "integrity": integrity,
+        # Co-signature. On a signed report "author" is the trainee whose report was co-signed.
+        "author": r.author_name or None,
+        "submitted_at": stamp(r.submitted_at) if r.author_sub and r.submitted_at else None,
+        "reviewer": (r.reviewer_name or None) if r.status == "submitted" else None,
+        "returned": {
+            "by": r.returned_by_name, "at": stamp(r.returned_at) if r.returned_at else None, "note": r.return_note or "",
+        } if r.status == "draft" and r.returned_at else None,
+        "attestation": (r.attestation or None) if signed else None,
         "addenda": [
             {"id": a.id, "text": a.text, "author": a.author_name,
              "created_at": aware(a.created_at).isoformat() if a.created_at else None}

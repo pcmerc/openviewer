@@ -84,6 +84,7 @@ def auth_config(request: Request):
         loc_groups = sorted({g for loc in request.app.state.locations.values() for g in loc.groups})
         out["dev_groups"] = s.user_groups[:1] + loc_groups
         out["dev_admin_group"] = s.admin_groups[0] if s.admin_groups else ""
+        out["dev_trainee_group"] = s.trainee_groups[0] if s.trainee_groups else ""
     return out
 
 

@@ -185,7 +185,8 @@ export default function Report({ id }: { id: string }) {
 }
 
 function Interpretation({ rep, vocab, study }: { rep: NonNullable<StudyReport["interpretation"]>; vocab: AcnsVocab | null; study: StudyReport }) {
-  const draft = rep.status === "draft";
+  const draft = rep.status !== "signed";
+  const waiting = rep.status === "submitted";
   const s = rep.structured ?? {};
   const L = (k: string, code: string | undefined) => vocab?.vocab[k]?.find((x) => x.code === code)?.label ?? code ?? "";
   const bg = s.background ?? {};
@@ -200,7 +201,7 @@ function Interpretation({ rep, vocab, study }: { rep: NonNullable<StudyReport["i
     <section className={`card report-section report-interp ${draft ? "draft" : ""}`}>
       <h2>
         Interpretation
-        {draft && <span className="badge warn" style={{ marginLeft: 10 }}>Draft · not signed</span>}
+        {draft && <span className="badge warn" style={{ marginLeft: 10 }}>{waiting ? "Awaiting co-signature · not signed" : "Draft · not signed"}</span>}
       </h2>
       {SECTION_LABELS.filter(([k]) => rep.sections[k].trim()).map(([k, label]) => (
         <div key={k} className={`report-interp-sec ${k}`}>
@@ -264,13 +265,22 @@ function Interpretation({ rep, vocab, study }: { rep: NonNullable<StudyReport["i
         <div className={`report-sign ${rep.integrity === "mismatch" ? "bad" : ""}`}>
           {rep.integrity === "mismatch" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
           <div>
-            Electronically signed by <b>{rep.signed_by}</b> on {rep.signed_at && new Date(rep.signed_at).toLocaleString()}
+            {rep.author && (
+              <div>Prepared by <b>{rep.author}</b> (trainee){rep.submitted_at && `, sent for co-signature on ${new Date(rep.submitted_at).toLocaleString()}`}</div>
+            )}
+            Electronically {rep.author ? "co-signed" : "signed"} by <b>{rep.signed_by}</b> on {rep.signed_at && new Date(rep.signed_at).toLocaleString()}
+            {rep.attestation && <div className="report-attest">Attending statement: {rep.attestation}</div>}
             {rep.integrity === "mismatch" && <div>Warning: the text no longer matches what was signed.</div>}
             <div className="faint mono report-hash">SHA-256 {rep.hash}</div>
           </div>
         </div>
       ) : (
-        <div className="faint">Last changed by {rep.updated_by}{rep.updated_at && ` on ${new Date(rep.updated_at).toLocaleString()}`}. This report has not been signed.</div>
+        <div className="faint">
+          {waiting
+            ? <>Prepared by {rep.author} (trainee){rep.submitted_at && ` and sent for co-signature on ${new Date(rep.submitted_at).toLocaleString()}`}. </>
+            : <>Last changed by {rep.updated_by}{rep.updated_at && ` on ${new Date(rep.updated_at).toLocaleString()}`}. </>}
+          This report has not been signed.
+        </div>
       )}
       {rep.addenda.map((a) => (
         <div key={a.id} className="report-interp-sec addendum">

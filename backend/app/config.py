@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     admin_groups: list[str] = Field(default_factory=lambda: ["openviewer-admin"])
     dev_groups: list[str] = Field(default_factory=lambda: ["openviewer-dev"])
     user_groups: list[str] = Field(default_factory=lambda: ["openviewer-user"])
+    # Trainees (residents, fellows) are readers whose reports need an attending's co-signature.
+    trainee_groups: list[str] = Field(default_factory=lambda: ["openviewer-trainee"])
+    # The statement offered to an attending who co-signs a trainee's report (they can change it).
+    cosign_attestation: str = Field(
+        "I have reviewed the EEG recording and the trainee's report, and I agree with the findings "
+        "and interpretation as documented.",
+        max_length=600,
+    )
 
     # ---- Sessions (HIPAA automatic logoff) ----
     session_idle_timeout_minutes: int = 15

@@ -12,9 +12,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from .api import admin, auth_routes, dashboard, detections, documents, mfa_routes, montages, notifications, reports, studies, videos
+from .api import admin, auth_routes, dashboard, detections, documents, mfa_routes, montages, notifications, reports, search, studies, videos
 from .config import get_settings
 from .locations import load_locations
+from .reporting import backfill_search_text
 from .scanner import Scanner
 
 log = logging.getLogger("openviewer")
@@ -34,6 +35,10 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         dbmod.init_engine(settings.database_url)
         dbmod.ensure_schema(settings.auto_migrate)
+        with dbmod.session_factory()() as db:
+            n = backfill_search_text(db)  # reports written before search existed
+        if n:
+            log.info("search text added to %d report(s)", n)
         app.state.locations = load_locations(settings.locations_file)
         app.state.scanner = None
         run = settings.scanner_enabled if start_scanner is None else start_scanner
@@ -91,6 +96,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(notifications.router)
     app.include_router(videos.router)
+    app.include_router(search.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

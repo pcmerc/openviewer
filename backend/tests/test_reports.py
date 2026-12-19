@@ -14,7 +14,8 @@ def test_draft_sign_and_addenda(client):
     st = first_study(client)
     url = f"/api/studies/{st['id']}/interpretation"
     assert st["report"] is None
-    assert client.get(url).json() == {"report": None, "can_edit": True}
+    got = client.get(url).json()
+    assert got["report"] is None and got["can_edit"] is True and got["trainee"] is False
 
     # Templates come seeded; the editor starts from one.
     t = client.get("/api/report-templates").json()
