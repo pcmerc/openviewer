@@ -258,9 +258,16 @@ textarea.input { height: auto; padding: 9px 11px; resize: vertical; min-height: 
 .review-center { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .trends { border-bottom: 1px solid var(--border); background: var(--eeg-bg); position: relative; }
 .trends canvas, .eeg canvas, .timeline canvas { display: block; }
+.trends-tip { position: absolute; z-index: 5; pointer-events: none; display: flex; gap: 10px; align-items: center; padding: 3px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border-2); box-shadow: var(--shadow); font-size: 11.5px; white-space: nowrap; color: var(--text); }
+.trends-tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+.trends-menu { position: absolute; left: 4px; top: 4px; z-index: 6; cursor: default; }
+.trends-menu .btn { width: 22px; height: 22px; background: var(--surface); border: 1px solid var(--border); }
+.trends-rows { left: 0; right: auto; top: 26px; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; min-width: 190px; }
+.trends-rows label { display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; }
 .eeg { flex: 1; position: relative; background: var(--eeg-bg); min-height: 200px; cursor: crosshair; }
 .eeg .loading { position: absolute; top: 10px; right: 14px; color: var(--text-3); }
 .timeline { height: 58px; border-top: 1px solid var(--border); background: var(--bg-2); position: relative; cursor: pointer; flex-shrink: 0; }
+.timeline-tip { position: absolute; bottom: calc(100% + 4px); transform: translateX(-50%); z-index: 5; pointer-events: none; padding: 3px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border-2); box-shadow: var(--shadow); font-size: 11.5px; white-space: nowrap; color: var(--text); }
 .side { width: 340px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
 .side-head { padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); }
 .side-head h3 { margin: 0; font-size: 14px; }
@@ -422,6 +429,17 @@ a.btn.disabled { opacity: .5; cursor: not-allowed; }
 .chip svg { margin-right: 4px; vertical-align: -2px; }
 
 /* ---------- saved views ---------- */
+.protocol-panel { width: 470px; left: 0; right: auto; }
+.protocol-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+.protocol-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.protocol-row.top { align-items: flex-start; }
+.protocol-row.top .protocol-name { padding-top: 5px; }
+.protocol-name { width: 124px; flex-shrink: 0; font-weight: 600; color: var(--text-2); }
+.protocol-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.protocol-chips .chip { min-width: 30px; justify-content: center; }
+.protocol-panel kbd { margin-left: 5px; font-size: 10px; opacity: .75; }
+.protocol-hint { font-size: 11.5px; margin-top: 6px; line-height: 1.4; }
+.rp-label-tools { display: inline-flex; align-items: center; gap: 2px; }
 .views-panel { width: 360px; left: 0; right: auto; }
 .views-list { max-height: min(50vh, 420px); overflow: auto; padding: 4px 0; }
 .view-row { display: flex; align-items: center; gap: 4px; padding: 2px 8px 2px 4px; }
@@ -439,6 +457,23 @@ a.btn.disabled { opacity: .5; cursor: not-allowed; }
 .eeg-split.on .eeg-pane + .eeg-pane { border-left: 2px solid var(--border-2); }
 .pane-strip { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 12px; font-size: 12.5px; background: var(--bg-2); border-bottom: 1px solid var(--border); }
 .pane-strip .btn.icon.sm { width: 24px; height: 24px; }
+.pane-scrub { flex: 1; min-width: 60px; accent-color: var(--accent); }
+.priors { border-bottom: 1px solid var(--border); padding-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+.priors-head { display: flex; align-items: center; gap: 7px; width: 100%; padding: 4px 0; background: none; border: 0; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.priors-last { margin-left: auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.priors-body { display: flex; flex-direction: column; gap: 8px; }
+.priors-body p { margin: 0; font-size: 12.5px; }
+.priors-actions { display: flex; gap: 6px; }
+.priors-warn { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; padding: 8px 10px; }
+.priors-warn svg { flex-shrink: 0; margin-top: 2px; }
+.priors-quote { padding: 8px 10px; border-left: 3px solid var(--border-2); background: var(--surface-2); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; max-height: 220px; overflow: auto; }
+.priors-sig { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.priors-more { align-self: flex-start; padding-left: 2px; }
+.priors-changes { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.priors-changes th, .priors-changes td { text-align: left; padding: 5px 8px 5px 0; vertical-align: top; border-bottom: 1px solid var(--border); }
+.priors-changes thead th { font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.priors-changes tbody th { font-weight: 550; color: var(--text-2); width: 40%; }
+.priors-changes td:last-child { color: var(--text); font-weight: 550; }
 .snapshot-dialog { width: min(960px, calc(100% - 32px)); }
 .snapshot-preview { width: 100%; max-height: 52vh; object-fit: contain; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; }
 .print-snapshot { display: none; }
@@ -744,3 +779,64 @@ a.btn.disabled { opacity: .5; pointer-events: auto; cursor: not-allowed; }
 .search-by { flex-shrink: 0; max-width: 180px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-more { padding: 7px 16px 9px 50px; font-size: 12px; border-top: 1px solid var(--border); }
 .search-page mark { background: rgba(245, 183, 78, .28); color: inherit; border-radius: 3px; padding: 0 1px; }
+
+/* ---------------------------------------------------------- touch and tablets */
+.eeg, .timeline { touch-action: none; }
+.trends { touch-action: pan-y; } /* it scrolls when it is taller than its share of a small screen */
+.btn, .chip, .seg button, select, a, summary, input[type="checkbox"] { touch-action: manipulation; }
+.eeg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.focus-exit { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 22; background: var(--surface); border: 1px solid var(--border-2); box-shadow: var(--shadow); opacity: .85; }
+.review-body { position: relative; }
+.review.focus .review-head, .review.focus .toolbar { display: none; }
+body.ov-focus .topbar { display: none; }
+.side-close { display: none; }
+/* The header wraps onto a second row rather than squeezing its buttons. */
+.review-head { flex-wrap: wrap; row-gap: 8px; }
+.review-head .pt { flex: 1 1 150px; }
+.btn.icon { flex-shrink: 0; }
+
+/* Fingers need bigger targets than a mouse pointer does. */
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .btn.sm { height: 36px; min-height: 36px; padding: 0 12px; }
+  .btn.icon { width: 40px; }
+  .btn.icon.sm { width: 36px; }
+  .pane-strip { height: 40px; }
+  .pane-strip .btn.icon.sm, .vp-head .btn.icon.sm { width: 34px; height: 34px; min-height: 34px; }
+  .trends-menu .btn { width: 34px; height: 34px; min-height: 34px; }
+  .trends-rows { top: 38px; gap: 12px; }
+  .chip { height: 34px; padding: 0 13px; font-size: 13px; }
+  .seg button { min-width: 40px; min-height: 38px; }
+  .ctl, .select, .input { min-height: 40px; }
+  .select.sm { height: 36px; min-height: 36px; }
+  input[type="checkbox"] { width: 20px; height: 20px; }
+  input[type="range"] { min-height: 30px; }
+  .toolbar { gap: 6px; padding: 6px 10px; }
+  .toolbar .sep { display: none; }
+  .protocol-panel kbd, .btn kbd { display: none; }
+}
+
+/* Short screens (a tablet on its side): keep the EEG the biggest thing. */
+@media (max-height: 900px), (max-width: 900px) {
+  .trends { max-height: 20vh; overflow-y: auto; }
+}
+
+/* Tablets: fewer rows of controls, so the EEG keeps its height. */
+@media (max-width: 1200px) {
+  .review-head { gap: 6px; padding: 8px 10px; }
+  .clock .page { display: none; }
+  .toolbar { gap: 6px; padding: 6px 10px; }
+  .toolbar .sep, .toolbar .spacer { display: none; }
+  .ctl[data-ctl="Play"] .ctl-label, .ctl[data-ctl="Montage"] .ctl-label { display: none; }
+}
+@media (max-width: 1200px) and (pointer: coarse) {
+  .toolbar .jump-select { display: none; }
+}
+
+/* Narrow screens (a tablet upright): the side panel becomes a drawer over the EEG. */
+@media (max-width: 900px) {
+  .side, .side.wide { position: absolute; top: 0; right: 0; bottom: 0; z-index: 21; width: min(86vw, 400px); box-shadow: -12px 0 32px rgba(0, 0, 0, .35); }
+  .review-body > .side-close { display: inline-flex; position: absolute; top: 10px; right: min(86vw, 400px); z-index: 22; border-radius: var(--radius-sm) 0 0 var(--radius-sm); background: var(--bg-2); border: 1px solid var(--border); border-right: 0; }
+  .review-head .spacer { display: none; }
+  .protocol-panel, .views-panel, .channels-panel { position: fixed; left: 12px; right: auto; top: auto; margin-top: 6px; width: min(470px, calc(100vw - 24px)); }
+}

@@ -21,6 +21,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["Drag on a channel", "Measure time, frequency and amplitude"],
       ["Esc", "Clear the measurement"],
       ["V", "Show / hide the video (studies with video)"],
+      ["F", "Focus view: only the EEG, no header or toolbar"],
     ],
   },
   {
@@ -28,6 +29,25 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
     keys: [
       ["C", "Write a comment"],
       ["Click the EEG", "Set the time a new comment goes to"],
+    ],
+  },
+  {
+    title: "Activation and sleep",
+    keys: [
+      ["M", "Open or close the Activation panel; the keys below work while it is open"],
+      ["H", "Hyperventilation: start, or end if it is running"],
+      ["O / Shift + O", "Eyes open / eyes closed"],
+      ["W  1  2  3  R", "Sleep stage: Awake, N1, N2, N3, REM"],
+    ],
+  },
+  {
+    title: "On a touch screen",
+    keys: [
+      ["Swipe left / right", "Next / previous page"],
+      ["Pinch sideways", "Seconds per page"],
+      ["Pinch up and down", "Sensitivity"],
+      ["Tap", "Set the time a new comment goes to"],
+      ["Tap and hold", "Write a comment at that time"],
     ],
   },
 ];

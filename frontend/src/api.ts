@@ -375,7 +375,60 @@ export interface Trends {
   spectrogram: Record<string, number[][]>;
   band_power: Record<string, Record<string, number[]>>;
   aeeg: Record<string, { min: number[]; max: number[] }>;
-  ratios?: { adr?: Record<string, number[]>; suppression?: Record<string, number[]> };
+  ratios?: {
+    adr?: Record<string, number[]>;
+    suppression?: Record<string, number[]>;
+    asymmetry?: { all?: number[] }; // -1 all the power on the left … +1 all on the right
+  };
+  /** dB above each side's own background, by frequency: where sustained rhythms are. */
+  rhythmicity?: { freqs: number[]; data: Record<string, number[][]> };
+}
+
+/** How much of the recording readers marked as seizure (seizure log, seizure comments, confirmed candidates). */
+export interface SeizureBurden {
+  intervals: [number, number][];
+  events: number;
+  seconds: number;
+  percent: number;
+  worst_hour_seconds: number;
+  bin_seconds: number;
+  burden: number[]; // % of each bin
+  sources: { log: number; comments: number; candidates: number };
+}
+
+/** Activation procedures and sleep stages worked out from the study's comments. */
+export interface Protocol {
+  hv: { start: number; end: number; open: boolean }[];
+  photic: { start: number; end: number; rate: number | null; open: boolean }[];
+  eyes: { t: number; state: "open" | "closed" }[];
+  stages: { start: number; end: number; stage: string }[];
+  stage_seconds: Record<string, number>;
+  marks: number;
+  text: string; // what was done, in plain language, for the report
+  categories: string[];
+  stage_names: string[];
+}
+
+/** An earlier EEG of the same patient. */
+export interface PriorStudy extends StudySummary {
+  days_before: number;
+  name_differs: boolean;
+  signed_by: string | null;
+  signed_at: string | null;
+  has_findings: boolean;
+}
+export interface PriorReport {
+  study: StudySummary & { days_before: number };
+  report: {
+    sections: ReportSections;
+    findings_text: string;
+    signed_by: string | null;
+    signed_at: string | null;
+    author: string | null;
+    addenda: { text: string; author: string; created_at: string | null }[];
+  } | null; // null: no signed report on that study
+  comparable: boolean; // both reports have standardized findings
+  changes: { what: string; before: string; after: string }[];
 }
 
 export class ApiError extends Error {
@@ -553,6 +606,13 @@ export const api = {
   // POST: the words searched for can name a patient and must not appear in a URL.
   search: (b: { q: string; scope: SearchScope[]; location: string; offset: number; limit: number }) =>
     request<SearchResult>("POST", "/api/search", b),
+  seizureBurden: (id: string) =>
+    request<SeizureBurden>("GET", `/api/studies/${encodeURIComponent(id)}/seizure-burden`, undefined, { background: true }),
+  priors: (id: string) => request<{ items: PriorStudy[]; reason: string | null }>("GET", `/api/studies/${encodeURIComponent(id)}/priors`),
+  priorReport: (id: string, priorId: string) =>
+    request<PriorReport>("GET", `/api/studies/${encodeURIComponent(id)}/priors/${encodeURIComponent(priorId)}`),
+  protocol: (id: string, background = true) =>
+    request<Protocol>("GET", `/api/studies/${encodeURIComponent(id)}/protocol`, undefined, { background }),
   dashboard: (background = false) => request<Dashboard>("GET", "/api/dashboard", undefined, { background }),
   allReaders: () => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", "/api/readers"),
   bulkAssign: (studies: string[], reader: string | null) =>

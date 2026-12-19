@@ -316,13 +316,49 @@ def _aeeg_pair(info: Recording, plus: str, minus: str) -> tuple[int, int] | None
     return None
 
 
+RHYTHM_BAND = (1.0, 25.0)
+RHYTHM_MAX_DB = 20.0
+ASYMMETRY_BAND = (1.0, 18.0)
+
+
+def rhythmicity(f: np.ndarray, pxx: np.ndarray) -> np.ndarray:
+    """How far each frequency stands out of the signal's own 1/f background, in dB.
+
+    A sustained rhythm is a narrow peak in the spectrum; irregular activity
+    follows a smooth slope. A line is fitted to log power against log
+    frequency for each signal (twice: the second fit leaves out the peaks
+    the first one found), and what rises above it is the rhythmic part.
+    ``pxx`` is (signals, frequencies); the result covers ``f`` and is the
+    mean of the two signals where the rhythm is strongest, so a focal rhythm
+    is not diluted and one noisy channel does not carry the row.
+    """
+    x = np.log10(f)[None, :]
+    y = 10 * np.log10(pxx + 1e-9)
+    w = np.ones_like(y)
+    fit = y
+    for _ in range(2):
+        sw, sx, sy = w.sum(1), (w * x).sum(1), (w * y).sum(1)
+        sxx, sxy = (w * x * x).sum(1), (w * x * y).sum(1)
+        det = sw * sxx - sx * sx
+        det[det == 0] = 1.0
+        slope = (sw * sxy - sx * sy) / det
+        icpt = (sy - slope * sx) / np.maximum(sw, 1.0)
+        fit = slope[:, None] * x + icpt[:, None]
+        w = ((y - fit) < 3.0).astype(float)
+    prom = np.clip(y - fit, 0.0, RHYTHM_MAX_DB)
+    if prom.shape[0] >= 2:
+        return np.sort(prom, axis=0)[-2:].mean(axis=0)
+    return prom[0]
+
+
 def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.0) -> dict:
     fs = info.sampling_rate
     total = info.sample_count()
     duration = total / fs
     epoch_n = int(epoch_s * fs)
     if epoch_n < 16 or total < epoch_n:
-        return {"times": [], "freqs": [], "spectrogram": {}, "band_power": {}, "aeeg": {}, "duration": duration}
+        return {"times": [], "freqs": [], "spectrogram": {}, "band_power": {}, "aeeg": {}, "duration": duration,
+                "rhythmicity": {"freqs": [], "data": {}}}
     step_s = max(epoch_s, duration / max_columns)
     starts = np.arange(0, duration - epoch_s + 1e-9, step_s)
     groups = _hemisphere_pairs(info)
@@ -332,6 +368,10 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
     nper = min(epoch_n, int(2 * fs))
     freqs = None
     fmask = None
+    rmask = None
+    amask = None
+    rhythm = {k: [] for k in groups}
+    side_power = {k: [] for k in groups}
     spec = {k: [] for k in groups}
     bands = {k: {b: [] for b in BANDS} for k in groups}
     aeeg = {k: {"min": [], "max": []} for k in aeeg_pairs}
@@ -349,7 +389,12 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
             if freqs is None:
                 fmask = (f >= 0.5) & (f <= min(30.0, fs / 2))
                 freqs = f[fmask]
+                rmask = (f >= RHYTHM_BAND[0]) & (f <= min(RHYTHM_BAND[1], fs / 2 - 1))
+                amask = (f >= ASYMMETRY_BAND[0]) & (f <= min(ASYMMETRY_BAND[1], fs / 2 - 1))
             mean_p = pxx.mean(axis=0)
+            if rmask.sum() >= 8:
+                rhythm[name].append(rhythmicity(f[rmask], pxx[:, rmask]))
+            side_power[name].append(float(mean_p[amask].sum()))
             spec[name].append(10 * np.log10(mean_p[fmask] + 1e-6))
             tot = float(mean_p[fmask].sum()) + 1e-12
             band_abs = {}
@@ -375,6 +420,11 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
                 aeeg[name]["min"].append(float(np.percentile(env, 10)))
                 aeeg[name]["max"].append(float(np.percentile(env, 90)))
     ncols = len(next(iter(spec.values()))) if spec else 0
+    # Asymmetry index: +1 all the power on the right, -1 all on the left, 0 equal.
+    asymmetry = {}
+    if side_power.get("left") and side_power.get("right"):
+        left, right = np.array(side_power["left"]), np.array(side_power["right"])
+        asymmetry = {"all": np.round((right - left) / (right + left + 1e-12), 3).tolist()}
     return {
         "duration": duration,
         "epoch_seconds": epoch_s,
@@ -383,5 +433,9 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
         "spectrogram": {k: np.round(np.array(v), 2).tolist() for k, v in spec.items()},
         "band_power": {k: {b: [round(x, 4) for x in vals] for b, vals in v.items()} for k, v in bands.items()},
         "aeeg": aeeg,
-        "ratios": {"adr": adr, "suppression": {k: v for k, v in suppression.items() if v}},
+        "ratios": {"adr": adr, "suppression": {k: v for k, v in suppression.items() if v}, "asymmetry": asymmetry},
+        "rhythmicity": {
+            "freqs": [float(x) for x in f[rmask]] if rmask is not None and rmask.sum() >= 8 else [],
+            "data": {k: np.round(np.array(v), 1).tolist() for k, v in rhythm.items() if v},
+        },
     }

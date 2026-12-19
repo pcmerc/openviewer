@@ -3,7 +3,7 @@ import type { Annotation, Detection, StudyDetail, WindowData } from "../api";
 import { channelGroup, layoutRows, type ChannelGroup } from "../channels";
 import type { ChannelLayout } from "../prefs";
 import { fmtTime } from "../time";
-import { commentColor } from "./ui";
+import { commentColor, markLabel } from "./ui";
 
 const GUTTER = 92;
 const AXIS = 26;
@@ -67,7 +67,15 @@ interface Props {
   onMeasure?: (m: { tA: number; tB: number } | null) => void;
   /** The recording time the video window shows, drawn as a line (not part of snapshots). */
   videoTime?: React.RefObject<(() => number) | null>;
+  /** Touch gestures. Swipe: 1 = next page. Pinch: 1 = fingers apart (zoom in), sideways for time, up-down for amplitude. */
+  onSwipe?: (dir: 1 | -1) => void;
+  onPinch?: (axis: "time" | "amp", dir: 1 | -1) => void;
+  onHold?: (t: number) => void; // tap and hold
 }
+
+const HOLD_MS = 550;
+const SWIPE_PX = 50;
+const SLOP_PX = 10;
 
 /** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
 interface Measure {
@@ -98,7 +106,7 @@ function screenPalette(): Palette {
   };
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime }: Props) {
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime, onSwipe, onPinch, onHold }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -308,7 +316,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.moveTo(x, 0);
       ctx.lineTo(x, plotH);
       ctx.stroke();
-      const text = (a.category || a.text).slice(0, 40);
+      const text = markLabel(a).slice(0, 40);
       const tw = ctx.measureText(text).width + 14;
       ctx.fillStyle = col;
       ctx.beginPath();
@@ -500,8 +508,93 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     e.preventDefault();
   };
 
+  // Touch: tap places the comment cursor, tap and hold starts a comment there,
+  // a sideways swipe turns the page, and a two-finger pinch changes the time
+  // base (fingers side by side) or the sensitivity (one above the other).
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const touch = useRef<{ kind: "tap" | "pan" | "pinch" | "done"; x0: number; y0: number; at: number; hold: number; axis: "time" | "amp"; span: number } | null>(null);
+  const span = (axis: "time" | "amp") => {
+    const [a, b] = [...fingers.current.values()];
+    return Math.max(30, axis === "time" ? Math.abs(a.x - b.x) : Math.abs(a.y - b.y));
+  };
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType !== "touch") return;
+    e.preventDefault(); // no simulated mouse events for this touch
+    const r = wrap.current!.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (!touch.current) fingers.current.clear(); // a new gesture: forget any finger whose lift was never reported
+    fingers.current.set(e.pointerId, { x, y });
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    const g = touch.current;
+    if (fingers.current.size === 1) {
+      if (x < GUTTER || y > geom.current.plotH) {
+        touch.current = { kind: "done", x0: x, y0: y, at: 0, hold: 0, axis: "time", span: 0 };
+        return;
+      }
+      const v = viewRef.current ?? view;
+      const at = v.t + ((x - GUTTER) / (r.width - GUTTER)) * v.timebase;
+      const hold = window.setTimeout(() => {
+        if (touch.current?.kind !== "tap") return;
+        touch.current.kind = "done";
+        navigator.vibrate?.(12);
+        onPick(at);
+        onHold?.(at);
+      }, HOLD_MS);
+      touch.current = { kind: "tap", x0: x, y0: y, at, hold, axis: "time", span: 0 };
+    } else if (fingers.current.size === 2 && g) {
+      clearTimeout(g.hold);
+      const [a, b] = [...fingers.current.values()];
+      g.axis = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y) ? "time" : "amp";
+      g.kind = "pinch";
+      g.span = span(g.axis);
+    }
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const g = touch.current;
+    if (e.pointerType !== "touch" || !g || !fingers.current.has(e.pointerId)) return;
+    const r = wrap.current!.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    fingers.current.set(e.pointerId, { x, y });
+    if (g.kind === "tap" && Math.hypot(x - g.x0, y - g.y0) > SLOP_PX) {
+      clearTimeout(g.hold);
+      g.kind = Math.abs(x - g.x0) > Math.abs(y - g.y0) ? "pan" : "done";
+    } else if (g.kind === "pinch" && fingers.current.size === 2) {
+      const ratio = span(g.axis) / g.span;
+      if (ratio > 1.6 || ratio < 0.625) {
+        onPinch?.(g.axis, ratio > 1 ? 1 : -1);
+        g.span = span(g.axis); // each further stretch is another step
+      }
+    }
+  };
+  const onPointerUp = (e: React.PointerEvent) => {
+    const g = touch.current;
+    if (e.pointerType !== "touch") return;
+    const last = fingers.current.get(e.pointerId);
+    fingers.current.delete(e.pointerId);
+    if (!g) return;
+    clearTimeout(g.hold);
+    if (g.kind === "tap") {
+      setMeasure(null);
+      onPick(g.at);
+    } else if (g.kind === "pan" && last && Math.abs(last.x - g.x0) >= SWIPE_PX) {
+      onSwipe?.(last.x < g.x0 ? 1 : -1);
+    }
+    if (g.kind !== "pinch" || fingers.current.size === 0) g.kind = "done";
+    if (fingers.current.size === 0) touch.current = null;
+  };
+  const onPointerCancel = (e: React.PointerEvent) => {
+    fingers.current.delete(e.pointerId);
+    if (touch.current) clearTimeout(touch.current.hold);
+    if (fingers.current.size === 0) touch.current = null;
+    else if (touch.current) touch.current.kind = "done";
+  };
+
   return (
-    <div className="eeg" ref={wrap} onMouseDown={onMouseDown}>
+    <div
+      className="eeg" ref={wrap} onMouseDown={onMouseDown}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
+      onContextMenu={(e) => touch.current && e.preventDefault()}
+    >
       <canvas ref={canvas} aria-label="EEG waveform display" role="img" />
     </div>
   );

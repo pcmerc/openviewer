@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from .api import admin, auth_routes, dashboard, detections, documents, mfa_routes, montages, notifications, reports, search, studies, videos
+from .api import admin, auth_routes, compare as compare_api, dashboard, detections, documents, mfa_routes, montages, notifications, reports, search, studies, videos
 from .config import get_settings
 from .locations import load_locations
 from .reporting import backfill_search_text
@@ -97,6 +97,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(videos.router)
     app.include_router(search.router)
+    app.include_router(compare_api.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

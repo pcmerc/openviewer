@@ -1,9 +1,9 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, Link2, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type Detection, type DetectionRun, type ReviewState, type StudyDetail, type StudyVideos, type Trends } from "../api";
+import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
 import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
 import DetectionsPanel from "../components/DetectionsPanel";
@@ -12,17 +12,22 @@ import ReportPanel from "../components/ReportPanel";
 import CommentsPanel from "../components/CommentsPanel";
 import EegCanvas, { type EegView, type SnapshotFn } from "../components/EegCanvas";
 import MontageEditor from "../components/MontageEditor";
+import ProtocolPanel, { protocolAt } from "../components/ProtocolPanel";
 import ShortcutsDialog from "../components/ShortcutsDialog";
 import SnapshotDialog from "../components/SnapshotDialog";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
 import VideoPanel from "../components/VideoPanel";
 import ViewsPanel from "../components/ViewsPanel";
-import { Ctl, initials, maskName, useToast } from "../components/ui";
+import { Ctl, initials, maskName, PROTOCOL, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
 import { HFFS, LFFS, PAGE_INTERVALS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { fmtTime, parseTimeInput } from "../time";
+
+const NARROW_PX = 900; // matches the stylesheet: below this the side panel is a drawer
+// Sleep stage keys (the marking keys work only while the Activation panel is open).
+const STAGE_KEYS: Record<string, string> = { w: "Awake", "1": "N1", "2": "N2", "3": "N3", r: "REM" };
 
 /** "12 min after" / "3 s before" the pinned page. */
 function fmtGap(d: number): string {
@@ -37,10 +42,16 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const [err, setErr] = useState("");
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [trends, setTrends] = useState<Trends | null>(null);
+  const [burden, setBurden] = useState<SeizureBurden | null>(null);
+  const [protocol, setProtocol] = useState<Protocol | null>(null);
+  const [showProtocol, setShowProtocol] = useState(false);
+  const [reportTick, setReportTick] = useState(0); // the report was saved: its seizure log may have changed
   const [t, setT] = useState(initialTime ?? 0);
   const [cursor, setCursor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [showSide, setShowSide] = useState(true);
+  // On a narrow screen the side panel lies over the EEG, so it starts closed there.
+  const [showSide, setShowSide] = useState(() => !!initialPanel || window.innerWidth > NARROW_PX);
+  const [focus, setFocus] = useState(false); // only the EEG: no header or toolbar
   const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">(initialPanel ?? "comments");
   const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
   const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
@@ -58,6 +69,8 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const [snapshot, setSnapshot] = useState(false);
   const snapMain = useRef<SnapshotFn | null>(null);
   const snapCompare = useRef<SnapshotFn | null>(null);
+  // An earlier EEG of the same patient, shown beside this one.
+  const [prior, setPrior] = useState<{ study: StudyDetail; annotations: Annotation[]; t: number } | null>(null);
   const [montageRev, setMontageRev] = useState(0);
   const [showKeys, setShowKeys] = useState(false);
   const [videos, setVideos] = useState<StudyVideos | null>(null);
@@ -111,6 +124,36 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
     };
   }, [id, study?.duration_seconds, prefs.showTrends]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Seizure burden follows what is marked: seizure comments, confirmed candidates and the report's seizure log.
+  const burdenSig = useMemo(
+    () => annotations.filter((a) => a.duration > 0).map((a) => `${a.id}:${a.onset}:${a.duration}:${a.category}`).join("|")
+      + "#" + det.items.filter((d) => d.kind === "seizure" && d.status === "confirmed").map((d) => d.id).join("|"),
+    [annotations, det.items],
+  );
+  useEffect(() => {
+    if (!study || !prefs.showTrends) return;
+    let alive = true;
+    api.seizureBurden(id).then((r) => alive && setBurden(r), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [id, study?.duration_seconds, prefs.showTrends, burdenSig, reportTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Activation and sleep marks are comments; the stretches are worked out by the server.
+  const protocolSig = useMemo(() => annotations.map((a) => `${a.id}:${a.onset}:${a.duration}:${a.updated_at ?? ""}`).join("|"), [annotations]);
+  useEffect(() => {
+    if (!study) return;
+    if (!annotations.length) {
+      setProtocol(null);
+      return;
+    }
+    let alive = true;
+    api.protocol(id).then((r) => alive && setProtocol(r), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [id, study?.duration_seconds, protocolSig]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Video recorded with the study; looked for again as a live recording grows.
   const videoEpoch = Math.floor((study?.duration_seconds ?? 0) / 60);
   useEffect(() => {
@@ -153,6 +196,27 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
   const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
 
+  // The earlier recording uses the same montage when it has those channels, else its own best one.
+  const priorMontage = prior ? (prior.study.montages.some((m) => m.id === montage) ? montage : prior.study.montages[0]?.id ?? "referential") : montage;
+  const priorChunks = useChunks(prior?.study.id ?? id, { montage: priorMontage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
+  const openPrior = useCallback(
+    (priorId: string | null) => {
+      if (!priorId) {
+        setPrior(null);
+        return;
+      }
+      Promise.all([api.study(priorId), api.annotations(priorId)]).then(
+        ([s, a]) => {
+          setCompareT(null);
+          setPrior({ study: s, annotations: a.items, t: 0 });
+        },
+        (e) => toast((e as Error).message, "warn"),
+      );
+    },
+    [toast],
+  );
+  useEffect(() => setPrior(null), [id]);
+
   // After saving or deleting a montage: refresh the study's montage list and redraw.
   const montagesChanged = (selectId?: string) => {
     api.study(id).then((s) => setStudy((cur) => (cur ? { ...cur, montages: s.montages } : s))).catch(() => {});
@@ -178,6 +242,11 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const compareView: EegView = { ...view, t: compareT ?? 0 };
   const compareRef = useRef<EegView>(compareView);
   compareRef.current = compareView;
+  const priorView: EegView = { ...view, t: prior?.t ?? 0 };
+  const priorRef = useRef<EegView>(priorView);
+  priorRef.current = priorView;
+  const priorMax = prior ? Math.max(0, prior.study.duration_seconds - tb) : 0;
+  const seekPrior = (x: number) => setPrior((cur) => (cur ? { ...cur, t: Math.min(Math.max(0, cur.study.duration_seconds - tb), Math.max(0, Math.round(x / tb) * tb)) } : cur));
 
   useEffect(() => {
     if (!playing || prefs.pageEvery) return;
@@ -308,27 +377,41 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
     [annotations, seek, tb, prefs.jumpCategory, toast],
   );
 
-  // One-key event marking: a comment with only a category, at the clicked
-  // time if it is on this page, else the middle of the page.
+  // Where a one-key mark goes: the clicked time if it is on this page, else
+  // the middle of the page (or its start, for marks that begin a state).
+  const markTime = useCallback(
+    (where?: "start") => {
+      const v = viewRef.current;
+      if (cursor !== null && cursor >= v.t && cursor <= v.t + v.timebase) return cursor;
+      return Math.max(0, where === "start" ? v.t : v.t + v.timebase / 2);
+    },
+    [cursor],
+  );
+  // One-key event marking: a comment with only a category (and, for
+  // activation and sleep marks, a word such as "Start" or "N2").
   const mark = useCallback(
-    async (category: string) => {
+    async (category: string, text = "", where?: "start") => {
       if (!study) return;
       if (!study.can_annotate) {
         toast("You can't add comments to this study.", "warn");
         return;
       }
-      const v = viewRef.current;
-      const at = cursor !== null && cursor >= v.t && cursor <= v.t + v.timebase ? cursor : v.t + v.timebase / 2;
+      const at = markTime(where);
       try {
-        const r = await api.createAnnotation(id, { onset: Math.max(0, at), duration: 0, category, text: "" });
+        const r = await api.createAnnotation(id, { onset: Math.max(0, at), duration: 0, category, text });
         if (r.warning) toast(r.warning, "warn");
-        else toast(`${category} marked at ${fmtTime(study, at, prefs.timeFormat)}`);
+        else toast(`${category}${text ? `: ${text}` : ""} marked at ${fmtTime(study, at, prefs.timeFormat)}`);
         loadAnnotations();
       } catch (e) {
         toast((e as Error).message, "warn");
       }
     },
-    [study, cursor, id, prefs.timeFormat, toast, loadAnnotations],
+    [study, markTime, id, prefs.timeFormat, toast, loadAnnotations],
+  );
+  // H starts hyperventilation, or ends it if it is running at the mark time.
+  const markHv = useCallback(
+    () => mark(PROTOCOL.hv, protocolAt(protocol, markTime()).hv ? "End" : "Start"),
+    [mark, protocol, markTime],
   );
 
   const applyView = useCallback(
@@ -364,6 +447,14 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         if (!category) return;
         mark(category);
       } else if (e.key === "?") setShowKeys((x) => !x);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && showProtocol && study?.can_annotate && STAGE_KEYS[e.key.toLowerCase()]) mark(PROTOCOL.stage, STAGE_KEYS[e.key.toLowerCase()], "start");
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "m" && study?.can_annotate) setShowProtocol((x) => !x);
+      // Like the stage keys, these only mark while the panel is open, so a stray key never writes a comment.
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && showProtocol && e.key.toLowerCase() === "h" && study?.can_annotate) markHv();
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && showProtocol && e.key.toLowerCase() === "o" && study?.can_annotate) mark(e.shiftKey ? PROTOCOL.eyesClosed : PROTOCOL.eyesOpen);
+      else if (e.key === "Escape" && showProtocol) setShowProtocol(false);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") setFocus((x) => !x);
+      else if (e.key === "Escape" && focus) setFocus(false);
       else if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
       else if (e.key === "ArrowLeft" || e.key === "PageUp") seek(cur - (e.shiftKey ? 1 : tb));
       else if (e.key === "Home") seek(0);
@@ -388,7 +479,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, study]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -405,12 +496,18 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         </div>
       </div>
     );
+  // Focus view also hides the app's top bar.
+  useEffect(() => {
+    document.body.classList.toggle("ov-focus", focus);
+    return () => document.body.classList.remove("ov-focus");
+  }, [focus]);
+
   if (!study) return <div className="review" />;
 
   const jump = (x: number) => seek(x - tb / 2);
 
   return (
-    <div className="review">
+    <div className={`review ${focus ? "focus" : ""}`}>
       <div className="review-head">
         <button className="btn ghost icon" aria-label="Back to studies" onClick={() => navigate("/")}>
           <ArrowLeft size={18} />
@@ -574,6 +671,23 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
             ))}
           </select>
         </div>
+        {study.can_annotate && (
+          <div className="anchor">
+            <button className={`btn sm ${showProtocol ? "active" : ""}`} title="Mark hyperventilation, photic stimulation, eyes open or closed, and sleep stages (M)" onClick={() => setShowProtocol((x) => !x)}>
+              <Activity size={14} /> Activation
+            </button>
+            {showProtocol && (
+              <ProtocolPanel
+                protocol={protocol}
+                at={markTime()}
+                atLabel={fmtTime(study, markTime(), prefs.timeFormat)}
+                stageAt={markTime("start")}
+                onMark={mark}
+                onClose={() => setShowProtocol(false)}
+              />
+            )}
+          </div>
+        )}
         <Ctl
           label="Play"
           value={prefs.pageEvery ? `p${prefs.pageEvery}` : `s${prefs.playbackSpeed}`}
@@ -640,7 +754,10 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
           className={`btn icon sm ${compareT !== null ? "active" : ""}`}
           title={compareT !== null ? "Close the split view" : "Split view: pin this page beside the EEG to compare with another time"}
           aria-label="Split view"
-          onClick={() => setCompareT((c) => (c === null ? t : null))}
+          onClick={() => {
+            setPrior(null);
+            setCompareT((c) => (c === null ? t : null));
+          }}
         >
           <Columns2 size={15} />
         </button>
@@ -659,7 +776,10 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         <Ctl label="HFF" value={prefs.hff} options={HFFS} onChange={(v) => setPrefs({ hff: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} title="High-frequency filter" />
         <Ctl label="Notch" value={prefs.notch} options={[null, 50, 60]} onChange={(v) => setPrefs({ notch: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} />
         <div className="spacer" />
-        <button className="btn ghost icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShowKeys(true)}>
+        <button className="btn ghost icon" aria-label="Focus view" title="Focus view: only the EEG, no header or toolbar (F)" onClick={() => setFocus(true)}>
+          <Maximize2 size={16} />
+        </button>
+        <button className="btn ghost icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts and touch gestures (?)" onClick={() => setShowKeys(true)}>
           <Keyboard size={16} />
         </button>
       </div>
@@ -705,11 +825,54 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
       )}
 
       <div className="review-body">
+        {focus && (
+          <button className="btn sm focus-exit" title="Show the header and toolbar again (F or Esc)" onClick={() => setFocus(false)}>
+            <Minimize2 size={14} /> Toolbars
+          </button>
+        )}
+        {showSide && (
+          <button className="btn icon sm side-close" aria-label="Close the side panel" onClick={() => setShowSide(false)}><X size={15} /></button>
+        )}
         <div className="review-center">
           {prefs.showTrends && (
-            <TrendsPanel trends={trends} windowStart={t} windowLen={tb} annotations={annotations} onSeek={jump} />
+            <TrendsPanel
+              trends={trends} windowStart={t} windowLen={tb} annotations={annotations} onSeek={jump}
+              burden={burden} hidden={prefs.trendHidden} onHidden={(h) => setPrefs({ trendHidden: h })}
+              timeLabel={(x) => fmtTime(study, x, prefs.timeFormat)}
+            />
           )}
-          <div className={`eeg-split ${compareT !== null ? "on" : ""}`}>
+          <div className={`eeg-split ${compareT !== null || prior ? "on" : ""}`}>
+            {prior && (
+              <div className="eeg-pane">
+                <div className="pane-strip">
+                  <b>Earlier EEG</b>
+                  <span>{prior.study.test_date}</span>
+                  <span className="mono">{fmtTime(prior.study, prior.t, prefs.timeFormat)}</span>
+                  <input
+                    className="pane-scrub" type="range" aria-label="Earlier EEG: position" min={0} max={priorMax} step={tb}
+                    value={Math.min(prior.t, priorMax)} onChange={(e) => seekPrior(Number(e.target.value))}
+                  />
+                  {priorMontage !== montage && <span className="badge warn" title="That recording doesn't have the channels of the current montage">{prior.study.montages.find((m) => m.id === priorMontage)?.name ?? priorMontage}</span>}
+                  <button className="btn ghost icon sm" title="Previous page" aria-label="Earlier EEG: previous page" onClick={() => seekPrior(prior.t - tb)}><ChevronLeft size={14} /></button>
+                  <button className="btn ghost icon sm" title="Next page" aria-label="Earlier EEG: next page" onClick={() => seekPrior(prior.t + tb)}><ChevronRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Close the earlier EEG" aria-label="Close the earlier EEG" onClick={() => setPrior(null)}><X size={14} /></button>
+                </div>
+                <EegCanvas
+                  study={prior.study}
+                  view={priorView}
+                  viewRef={priorRef}
+                  getChunk={priorChunks.get}
+                  version={priorChunks.version}
+                  annotations={prior.annotations}
+                  cursor={null}
+                  onPick={() => {}}
+                  onSize={() => {}}
+                  drawTick={drawTick}
+                  layout={priorMontage === montage ? prefs.channelLayouts[montage] : undefined}
+                  detections={[]}
+                />
+              </div>
+            )}
             {compareT !== null && (
               <div className="eeg-pane">
                 <div className="pane-strip">
@@ -739,6 +902,13 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
               </div>
             )}
             <div className="eeg-pane">
+              {prior && (
+                <div className="pane-strip">
+                  <b>This EEG</b>
+                  <span>{study.test_date}</span>
+                  <span className="mono">{fmtTime(study, t, prefs.timeFormat)}</span>
+                </div>
+              )}
               {compareT !== null && (
                 <div className="pane-strip">
                   <b>Current</b>
@@ -763,6 +933,30 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
                 detections={openCandidates}
                 onMeasure={setMeasured}
                 videoTime={videoOpen ? videoTime : undefined}
+                onSwipe={(dir) => seek(viewRef.current.t + dir * tb)}
+                onPinch={(axis, dir) => {
+                  // Fingers apart zooms in: fewer seconds per page, or taller traces.
+                  if (axis === "time") {
+                    const next = TIMEBASES[Math.min(TIMEBASES.length - 1, Math.max(0, TIMEBASES.indexOf(tb) - dir))];
+                    if (next !== tb) {
+                      setPrefs({ timebase: next });
+                      seek(viewRef.current.t);
+                      toast(`${next} s per page`);
+                    }
+                  } else {
+                    const next = SENSITIVITIES[Math.min(SENSITIVITIES.length - 1, Math.max(0, SENSITIVITIES.indexOf(prefs.sensitivity) - dir))];
+                    if (next !== prefs.sensitivity) {
+                      setPrefs({ sensitivity: next });
+                      toast(`${next} µV/mm`);
+                    }
+                  }
+                }}
+                onHold={() => {
+                  if (!study.can_annotate) return;
+                  setShowSide(true);
+                  setSideTab("comments");
+                  setTimeout(() => composerRef.current?.focus(), 80); // after the panel has been drawn
+                }}
               />
             </div>
             {videoOpen && videos && (
@@ -788,7 +982,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
               />
             )}
           </div>
-          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} />
+          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} protocol={protocol} />
         </div>
         {showSide && sideTab === "candidates" && (
           <DetectionsPanel
@@ -810,6 +1004,9 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
               api.study(id).then((s) => setStudy((cur) => (cur ? { ...cur, review: s.review, report: s.report } : cur)), () => {})
             }
             onStatus={(r) => setStudy((cur) => (cur && cur.report !== r ? { ...cur, report: r } : cur))}
+            onSaved={() => setReportTick((n) => n + 1)}
+            priorBeside={prior?.study.id ?? null}
+            onPriorBeside={openPrior}
           />
         )}
         {showSide && sideTab === "comments" && (

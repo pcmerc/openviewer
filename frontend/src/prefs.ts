@@ -32,6 +32,7 @@ export interface Prefs {
   showGrid: boolean;
   showCalibration: boolean;
   showTrends: boolean;
+  trendHidden: string[]; // trend rows turned off (see TREND_GROUPS)
   playbackSpeed: number;
   pageEvery: number; // auto-paging: seconds per page; 0 = smooth scrolling at playbackSpeed
   jumpCategory: string; // N / P go to the next comment of this category ("" = any comment)
@@ -78,6 +79,7 @@ export const DEFAULT_PREFS: Prefs = {
   showGrid: true,
   showCalibration: true,
   showTrends: true,
+  trendHidden: ["rhythm"],
   playbackSpeed: 1,
   pageEvery: 0,
   jumpCategory: "",

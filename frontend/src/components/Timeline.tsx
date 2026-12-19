@@ -1,9 +1,14 @@
-import { useEffect, useRef } from "react";
-import type { Annotation, StudyDetail } from "../api";
+import { useEffect, useRef, useState } from "react";
+import type { Annotation, Protocol, StudyDetail } from "../api";
 import { fmtTime } from "../time";
-import { commentColor } from "./ui";
+import { protocolAt } from "./ProtocolPanel";
+import { categoryColor, commentColor, PROTOCOL } from "./ui";
 
 const PAD = 92;
+const BASE_H = 58;
+const ACT_H = 16; // activation band: hyperventilation, photic stimulation, eyes
+const HYP_H = 40; // hypnogram
+const HYP_ORDER = ["Awake", "REM", "N1", "N2", "N3"]; // top to bottom, as a hypnogram is drawn
 
 export default function Timeline({
   study,
@@ -14,6 +19,7 @@ export default function Timeline({
   onSeek,
   timeFormat,
   videoSpans = [],
+  protocol = null,
 }: {
   study: StudyDetail;
   duration: number;
@@ -23,16 +29,21 @@ export default function Timeline({
   onSeek: (t: number) => void;
   timeFormat: "clock" | "elapsed";
   videoSpans?: { start: number; end: number }[]; // stretches of the recording that have video
+  protocol?: Protocol | null; // activation and sleep marks: adds a band and a hypnogram
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const w = useRef(0);
   const dragging = useRef(false);
+  const [tip, setTip] = useState<{ x: number; text: string } | null>(null);
+  const hasAct = !!protocol && (protocol.hv.length > 0 || protocol.photic.length > 0 || protocol.eyes.length > 0);
+  const hasHyp = !!protocol && protocol.stages.length > 0;
+  const height = BASE_H + (hasAct ? ACT_H : 0) + (hasHyp ? HYP_H : 0);
 
   const draw = () => {
     const c = canvas.current;
     if (!c || !w.current) return;
-    const h = 58, W = w.current, dpr = window.devicePixelRatio || 1;
+    const h = height, W = w.current, dpr = window.devicePixelRatio || 1;
     c.width = W * dpr;
     c.height = h * dpr;
     c.style.width = `${W}px`;
@@ -88,6 +99,69 @@ export default function Timeline({
     ctx.fillText(fmtTime(study, duration, timeFormat), PAD, 50);
     ctx.textAlign = "right";
     ctx.fillText(`${Math.round(duration / 60)} min`, PAD + plotW, 50);
+
+    let y = BASE_H;
+    const rowLabel = (text: string, cy: number) => {
+      ctx.fillStyle = v("--text-3");
+      ctx.font = `500 10.5px ${getComputedStyle(document.body).fontFamily || "sans-serif"}`;
+      ctx.textAlign = "right";
+      ctx.fillText(text, PAD - 12, cy);
+    };
+    if (protocol && hasAct) {
+      rowLabel("Activation", y + 5);
+      ctx.fillStyle = v("--surface-3");
+      ctx.fillRect(PAD, y + 4.5, plotW, 1);
+      const band = (a: number, b: number, color: string, open: boolean) => {
+        const x = xOf(Math.min(a, dur));
+        ctx.globalAlpha = open ? 0.5 : 1;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(x, y + 1, Math.max(3, xOf(Math.min(b, dur)) - x), 8, 3);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      };
+      for (const s of protocol.hv) band(s.start, s.end, categoryColor(PROTOCOL.hv), s.open);
+      for (const s of protocol.photic) band(s.start, s.end, categoryColor(PROTOCOL.photic), s.open);
+      // eyes: a hollow tick for open, a filled one for closed
+      for (const e of protocol.eyes) {
+        const x = Math.round(xOf(Math.min(e.t, dur))) + 0.5;
+        ctx.strokeStyle = v("--text-2");
+        ctx.fillStyle = v("--text-2");
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(x, y + 5, 2.5, 0, Math.PI * 2);
+        if (e.state === "closed") ctx.fill();
+        ctx.stroke();
+      }
+      y += ACT_H;
+    }
+    if (protocol && hasHyp) {
+      const top = y + 6, step = (HYP_H - 14) / (HYP_ORDER.length - 1);
+      const yOf = (stage: string) => top + Math.max(0, HYP_ORDER.indexOf(stage)) * step;
+      rowLabel("Awake", top);
+      rowLabel("N3", top + step * 4);
+      ctx.fillStyle = v("--surface-3");
+      for (let i = 0; i < HYP_ORDER.length; i++) ctx.fillRect(PAD, Math.round(top + i * step), plotW, 1);
+      const color = categoryColor(PROTOCOL.stage);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.6;
+      ctx.beginPath();
+      protocol.stages.forEach((s, i) => {
+        const prev = protocol.stages[i - 1];
+        if (!prev || Math.abs(prev.end - s.start) > 0.5) return;
+        const x = Math.round(xOf(s.start)) + 0.5;
+        ctx.moveTo(x, yOf(prev.stage));
+        ctx.lineTo(x, yOf(s.stage));
+      });
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      for (const s of protocol.stages) {
+        const x = xOf(s.start);
+        ctx.fillStyle = s.stage === "REM" ? v("--warn") || "#f5b74e" : color;
+        ctx.fillRect(x, yOf(s.stage) - 1.5, Math.max(2, xOf(Math.min(s.end, dur)) - x), 3);
+      }
+    }
   };
 
   useEffect(() => {
@@ -102,16 +176,29 @@ export default function Timeline({
   }, []);
   useEffect(draw);
 
-  const seekFromEvent = (e: React.PointerEvent) => {
+  const timeOf = (e: React.PointerEvent) => {
     const r = wrap.current!.getBoundingClientRect();
     const plotW = r.width - PAD - 16;
-    const f = Math.min(1, Math.max(0, (e.clientX - r.left - PAD) / plotW));
-    onSeek(f * duration - windowLen / 2);
+    return Math.min(1, Math.max(0, (e.clientX - r.left - PAD) / plotW)) * duration;
+  };
+  const seekFromEvent = (e: React.PointerEvent) => onSeek(timeOf(e) - windowLen / 2);
+  // Hover readout: the time under the pointer and what the protocol marks say about it.
+  const hover = (e: React.PointerEvent) => {
+    if (e.pointerType !== "mouse") return;
+    const at = timeOf(e);
+    const parts = [fmtTime(study, at, timeFormat)];
+    const now = protocolAt(protocol, at);
+    if (now.stage) parts.push(now.stage === "Awake" ? "Awake" : `${now.stage} sleep`);
+    if (now.hv) parts.push(now.hv.open ? "Hyperventilation (end not marked)" : "Hyperventilation");
+    if (now.photic) parts.push(now.photic.rate ? `Photic ${now.photic.rate} Hz` : "Photic stimulation");
+    const r = wrap.current!.getBoundingClientRect();
+    setTip({ x: Math.min(r.width - 16, Math.max(PAD, e.clientX - r.left)), text: parts.join(" · ") });
   };
 
   return (
     <div
       className="timeline"
+      style={{ height }}
       ref={wrap}
       role="slider"
       aria-label="Recording timeline"
@@ -123,10 +210,16 @@ export default function Timeline({
         (e.target as Element).setPointerCapture(e.pointerId);
         seekFromEvent(e);
       }}
-      onPointerMove={(e) => dragging.current && seekFromEvent(e)}
+      onPointerMove={(e) => {
+        if (dragging.current) seekFromEvent(e);
+        hover(e);
+      }}
       onPointerUp={() => (dragging.current = false)}
+      onPointerCancel={() => (dragging.current = false)}
+      onPointerLeave={() => setTip(null)}
     >
       <canvas ref={canvas} />
+      {tip && <div className="timeline-tip" style={{ left: tip.x }}>{tip.text}</div>}
     </div>
   );
 }

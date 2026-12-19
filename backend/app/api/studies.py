@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, burden, protocol
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
 from ..config import get_settings
 from ..db import get_db
@@ -29,7 +29,7 @@ from ..formats import FormatError, Recording, open_recording
 from ..formats.base import parse_date
 from ..layfile import sanitize_comment_text
 from ..locations import Location
-from ..models import Annotation, InterpretationReport, KnownUser, Study, StudyPresence
+from ..models import Annotation, Detection, InterpretationReport, KnownUser, Study, StudyPresence
 from ..notify import mentioned, notify
 from ..reporting import addenda_for, interpretation_out
 from ..writeback import WritebackError, display_text, write_annotations
@@ -536,6 +536,48 @@ def get_trends(study_id: str, request: Request, p: Principal = Depends(current_p
     return cached
 
 
+@router.get("/studies/{study_id}/seizure-burden")
+def seizure_burden(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """How much of the recording readers marked as seizure (times only, no text).
+
+    Combines the report's seizure log, comments in a seizure category that
+    have a length, and confirmed seizure candidates; overlaps count once.
+    """
+    study, _ = load_study(db, request, p, study_id)
+    marks: list[tuple[float, float]] = []
+    sources = {"log": 0, "comments": 0, "candidates": 0}
+    rep = db.get(InterpretationReport, study.id)
+    for z in ((rep.structured or {}).get("seizures") or []) if rep is not None else []:
+        if z.get("end") is not None and z["end"] > z["start"]:
+            marks.append((float(z["start"]), float(z["end"])))
+            sources["log"] += 1
+    for a in db.scalars(select(Annotation).where(
+        Annotation.study_id == study.id, Annotation.deleted.is_(False), Annotation.duration > 0,
+    )):
+        if burden.is_seizure_category(a.category):
+            marks.append((a.onset, a.onset + a.duration))
+            sources["comments"] += 1
+    for d in db.scalars(select(Detection).where(
+        Detection.study_id == study.id, Detection.kind == "seizure", Detection.status == "confirmed", Detection.duration > 0,
+    )):
+        marks.append((d.onset, d.onset + d.duration))
+        sources["candidates"] += 1
+    return {**burden.summarize(marks, study.duration_seconds), "sources": sources}
+
+
+@router.get("/studies/{study_id}/protocol")
+def study_protocol(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Activation procedures and sleep stages worked out from the study's comments."""
+    study, _ = load_study(db, request, p, study_id)
+    rows = db.execute(
+        select(Annotation.onset, Annotation.duration, Annotation.category, Annotation.text)
+        .where(Annotation.study_id == study.id, Annotation.deleted.is_(False))
+        .order_by(Annotation.onset)
+    ).all()
+    out = protocol.summarize([(r.onset, r.duration, r.category, r.text) for r in rows], study.duration_seconds)
+    return {**out, "categories": list(protocol.CATEGORIES), "stage_names": list(protocol.STAGES)}
+
+
 # ------------------------------------------------------------------ annotations
 
 
@@ -573,7 +615,8 @@ class AnnotationPatch(BaseModel):
 
 def _check_category(db: Session, category: str | None, current: str = "") -> None:
     # A comment may keep a category that has since been removed from the list.
-    if category and category != current and category not in current_categories(db):
+    # Activation and sleep marks use reserved categories that are always accepted.
+    if category and category != current and category not in protocol.CATEGORIES and category not in current_categories(db):
         raise HTTPException(422, "unknown category")
 
 
