@@ -421,6 +421,23 @@ class StudyPresence(Base):
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class StudyCoverage(Base):
+    """The stretches of a recording one reader has had on screen.
+
+    ``spans`` is a sorted list of [start, end] in seconds with no overlaps.
+    It says what was displayed, not that it was looked at.
+    """
+
+    __tablename__ = "study_coverage"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    spans: Mapped[list] = mapped_column(JSON, default=list)
+    seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class LoginRequest(Base):
     """Pending OIDC authorization requests (state, nonce, PKCE verifier)."""
 

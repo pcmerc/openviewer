@@ -20,6 +20,7 @@ export default function Timeline({
   timeFormat,
   videoSpans = [],
   protocol = null,
+  read = null,
 }: {
   study: StudyDetail;
   duration: number;
@@ -30,6 +31,7 @@ export default function Timeline({
   timeFormat: "clock" | "elapsed";
   videoSpans?: { start: number; end: number }[]; // stretches of the recording that have video
   protocol?: Protocol | null; // activation and sleep marks: adds a band and a hypnogram
+  read?: [number, number][] | null; // stretches this reader has had on screen: drawn on the track
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -61,12 +63,24 @@ export default function Timeline({
     ctx.beginPath();
     ctx.roundRect(PAD, 24, plotW, 8, 4);
     ctx.fill();
-    // progress
-    ctx.fillStyle = v("--accent");
-    ctx.globalAlpha = 0.35;
-    ctx.beginPath();
-    ctx.roundRect(PAD, 24, Math.max(0, xOf(windowStart) - PAD), 8, 4);
-    ctx.fill();
+    if (read) {
+      // what has been on screen: the gaps in it are what is left to read
+      ctx.fillStyle = v("--accent");
+      ctx.globalAlpha = 0.55;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(PAD, 24, plotW, 8, 4);
+      ctx.clip();
+      for (const [a, b] of read) ctx.fillRect(xOf(a), 24, Math.max(1, xOf(Math.min(b, dur)) - xOf(a)), 8);
+      ctx.restore();
+    } else {
+      // progress
+      ctx.fillStyle = v("--accent");
+      ctx.globalAlpha = 0.35;
+      ctx.beginPath();
+      ctx.roundRect(PAD, 24, Math.max(0, xOf(windowStart) - PAD), 8, 4);
+      ctx.fill();
+    }
     ctx.globalAlpha = 1;
     // video coverage: a thin band under the track
     ctx.fillStyle = v("--video");

@@ -43,6 +43,7 @@ export interface Prefs {
   savedFilters: SavedFilter[]; // named study-list filters, this browser only
   showDashboard: boolean;
   traceColors: "single" | "hemisphere"; // colour traces by left / right / midline
+  trackCoverage: boolean; // keep track of the pages that have been on screen
   showVideo: boolean; // open the video window when a study has video
   videoMuted: boolean;
   videoBox: VideoBox;
@@ -91,6 +92,7 @@ export const DEFAULT_PREFS: Prefs = {
   savedFilters: [],
   showDashboard: true,
   traceColors: "single",
+  trackCoverage: true,
   showVideo: true,
   videoMuted: true,
   videoBox: { x: 16, y: 12, w: 400, h: 270 },

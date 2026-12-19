@@ -30,6 +30,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["C", "Write a comment"],
       ["Click the EEG", "Set the time a new comment goes to"],
       ["E", "Event review: every marked event and open candidate as a small clip"],
+      ["U", "Go to the next stretch that has not been on your screen yet"],
     ],
   },
   {

@@ -891,3 +891,14 @@ body.ov-focus .topbar { display: none; }
 .priority-control .select.sm { height: 28px; max-width: 110px; }
 .priority-control .input.sm { height: 28px; width: 190px; padding: 0 8px; font-size: 12.5px; }
 .review-priority { display: inline-flex; align-items: center; gap: 8px; margin-left: 4px; }
+
+/* ---------------------------------------------------------------- review coverage */
+.coverage-btn { gap: 5px; font-size: 12.5px; color: var(--text-2); }
+.coverage-pop { width: 320px; max-width: calc(100vw - 24px); padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.coverage-bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.coverage-bar span { display: block; height: 100%; background: var(--accent); }
+.coverage-actions { display: flex; gap: 8px; align-items: center; }
+.coverage-actions kbd { margin-left: 6px; }
+.coverage-others { display: flex; flex-direction: column; gap: 3px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.coverage-others > div:not(.faint) { display: grid; grid-template-columns: 1fr auto 90px; gap: 10px; }
+.coverage-others .faint:last-child { text-align: right; }

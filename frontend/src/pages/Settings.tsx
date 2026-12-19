@@ -70,6 +70,9 @@ export default function Settings({ me, onAccountChange }: { me: Me; onAccountCha
                 <button className={prefs.commentSort === "desc" ? "on" : ""} onClick={() => set({ commentSort: "desc" })}>Newest first</button>
               </div>
             </Setting>
+            <Setting title="Keep track of what I have read" desc="Remembers which pages of a recording have been on your screen, shows them on the timeline, and lets you jump to the next unread stretch (U). Other readers of the study can see how much you have read.">
+              <Switch label="Keep track of what I have read" checked={prefs.trackCoverage} onChange={(v) => set({ trackCoverage: v })} />
+            </Setting>
             <Setting title="Grid lines" desc="One-second divisions on the EEG.">
               <Switch label="Grid lines" checked={prefs.showGrid} onChange={(v) => set({ showGrid: v })} />
             </Setting>

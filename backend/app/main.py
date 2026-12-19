@@ -8,12 +8,13 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
 from .api import (
-    admin, auth_routes, compare as compare_api, dashboard, detections, documents, mfa_routes, montages, notifications,
+    admin, auth_routes, compare as compare_api, coverage as coverage_api, dashboard, detections, documents, mfa_routes, montages, notifications,
     phrases, reports, search, studies, videos,
 )
 from .config import get_settings
@@ -88,6 +89,13 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
         access_log.info("%s %s %d %.0fms", request.method, path, response.status_code, (time.perf_counter() - t0) * 1000)
         return response
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        # The rejected input is not echoed back. The sender already has it, and it
+        # may not be valid JSON (an infinite number), which used to end in a 500.
+        errors = [{"loc": list(e.get("loc", ())), "msg": str(e.get("msg", "")), "type": str(e.get("type", ""))} for e in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
+
     app.include_router(auth_routes.router)
     app.include_router(mfa_routes.router)
     app.include_router(studies.router)
@@ -102,6 +110,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     app.include_router(search.router)
     app.include_router(compare_api.router)
     app.include_router(phrases.router)
+    app.include_router(coverage_api.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

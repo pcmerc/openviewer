@@ -83,6 +83,14 @@ export interface StudySummary {
   videos: number; // video files recorded with the study that a browser can play
 }
 
+/** The stretches of a recording that have been on screen: [start, end] in seconds. */
+export interface Coverage {
+  duration: number;
+  mine: { spans: [number, number][]; seconds: number; fraction: number };
+  everyone: { spans: [number, number][]; fraction: number };
+  readers: { name: string; me: boolean; fraction: number; at: string | null }[];
+}
+
 export type PriorityLevel = "routine" | "urgent" | "stat";
 
 /** How soon a study should be read. "overdue": past its due time and not reviewed yet. */
@@ -493,7 +501,7 @@ export function onMfaRequired(fn: Listener) {
 
 async function request<T>(
   method: string, url: string, body?: unknown,
-  opts: { background?: boolean; signal?: AbortSignal; headers?: Record<string, string> } = {},
+  opts: { background?: boolean; signal?: AbortSignal; headers?: Record<string, string>; keepalive?: boolean } = {},
 ): Promise<T> {
   const raw = body instanceof Blob; // a file, sent as it is
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
@@ -507,6 +515,7 @@ async function request<T>(
     credentials: "same-origin",
     cache: "no-store",
     signal: opts.signal,
+    keepalive: opts.keepalive, // lets a small request finish while the page is closing
   });
   if (res.status === 401) {
     unauthorizedListeners.forEach((fn) => fn());
@@ -585,6 +594,10 @@ export const api = {
       undefined,
       { background },
     ),
+  coverage: (id: string) => request<Coverage>("GET", `/api/studies/${encodeURIComponent(id)}/coverage`, undefined, { background: true }),
+  addCoverage: (id: string, spans: [number, number][], keepalive = false) =>
+    request<Coverage>("POST", `/api/studies/${encodeURIComponent(id)}/coverage`, { spans }, { background: true, keepalive }),
+  resetCoverage: (id: string) => request<Coverage>("DELETE", `/api/studies/${encodeURIComponent(id)}/coverage`),
   setPriority: (id: string, level: PriorityLevel, due_at: string | null) =>
     request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/priority`, { level, due_at }),
   report: (id: string) => request<StudyReport>("GET", `/api/studies/${encodeURIComponent(id)}/report`),
