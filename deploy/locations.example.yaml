@@ -7,6 +7,7 @@ locations:
     path: /mnt/studies/neuro-icu        # e.g. EFS access point
     groups: [eeg-neuro-icu, eeg-readers]
     allow_comment_writeback: true        # write comments into .lay [Comments]
+    # timezone: America/Chicago        # the recorders' time zone, if not OV_TIMEZONE (for video timing)
 
   - id: emu
     name: Epilepsy Monitoring Unit

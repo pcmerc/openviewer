@@ -20,6 +20,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["1 – 9", "Saved views"],
       ["Drag on a channel", "Measure time, frequency and amplitude"],
       ["Esc", "Clear the measurement"],
+      ["V", "Show / hide the video (studies with video)"],
     ],
   },
   {

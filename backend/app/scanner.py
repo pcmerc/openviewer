@@ -25,7 +25,9 @@ from .formats import FormatError, open_recording, reader_for
 from .layfile import LayError, read_lay
 from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
-from .models import Annotation, Study, StudyDocument, StudyPresence
+from .config import get_settings
+from .models import Annotation, Study, StudyDocument, StudyPresence, StudyVideo
+from .video import MANIFEST_SUFFIX, DirListing, is_video, sync_videos
 from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
 
 log = logging.getLogger("openviewer.scanner")
@@ -40,10 +42,17 @@ WRITEBACK_RETRY_SECONDS = 300.0
 PENDING_GRACE = timedelta(seconds=60)
 
 
-def _iter_study_files(loc: Location):
+def _walk(loc: Location, media: bool = True) -> tuple[list[str], dict[str, DirListing]]:
+    """Study files under the location, and what each folder holds (for a study's video files).
+
+    ``media=False`` leaves video files out, saving a stat call for each.
+    """
+    studies: list[str] = []
+    dirs: dict[str, DirListing] = {}
     stack = [(loc.path, 0)]
     while stack:
         d, depth = stack.pop()
+        here = dirs[d] = DirListing()
         try:
             with os.scandir(d) as it:
                 for entry in it:
@@ -54,12 +63,21 @@ def _iter_study_files(loc: Location):
                         if entry.is_dir(follow_symlinks=False):
                             if depth < MAX_DEPTH:
                                 stack.append((entry.path, depth + 1))
-                        elif entry.is_file(follow_symlinks=False) and reader_for(entry.name) is not None:
-                            yield entry.path
+                                here.subdirs.append(entry.name)
+                        elif not entry.is_file(follow_symlinks=False):
+                            continue
+                        elif reader_for(entry.name) is not None:
+                            studies.append(entry.path)
+                            here.studies.append(entry.name)
+                        elif media and (is_video(entry.name) or entry.name.lower().endswith(MANIFEST_SUFFIX)):
+                            st = entry.stat(follow_symlinks=False)
+                            kind = here.videos if is_video(entry.name) else here.manifests
+                            kind[entry.name] = (st.st_size, st.st_mtime_ns)
                     except OSError:
                         continue
         except OSError:
             log.warning("location %s: directory unreadable", loc.id)
+    return studies, dirs
 
 
 def _fingerprint(path: str) -> str:
@@ -153,7 +171,10 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
     known = {s.rel_path: s for s in db.scalars(select(Study).where(Study.location_id == loc.id)).all()}
     found: set[str] = set()
     arrived = False  # a study was added or became readable during this scan
-    for path in _iter_study_files(loc):
+    settings = get_settings()
+    tz_name = loc.timezone or settings.timezone
+    paths, dirs = _walk(loc, settings.video_enabled)
+    for path in paths:
         rel = os.path.relpath(path, loc.path)
         found.add(rel)
         stats["seen"] += 1
@@ -161,20 +182,23 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
         was_ok = study is not None and study.status == "ok"
         try:
             st = os.stat(path)
+            unchanged = False
             if study is not None and study.status == "ok" and study.primary_mtime_ns == st.st_mtime_ns:
                 # Header unchanged: only a data file may have grown (live recording).
                 try:
                     data_size = _data_size(path, list(study.aux_files or []))
                 except OSError:
                     data_size = -1
-                if data_size == study.data_size:
-                    continue
-            study = scan_study(db, loc, path, study)
-            stats["updated"] += 1
-            if study.status == "error":
-                stats["errors"] += 1
-            elif not was_ok:
-                arrived = True
+                unchanged = data_size == study.data_size
+            if not unchanged:
+                study = scan_study(db, loc, path, study)
+                stats["updated"] += 1
+                if study.status == "error":
+                    stats["errors"] += 1
+                elif not was_ok:
+                    arrived = True
+            if settings.video_enabled and study.status == "ok" and sync_videos(db, loc, study, path, dirs, tz_name):
+                stats["videos"] = stats.get("videos", 0) + 1
         except Exception:  # keep scanning other studies
             db.rollback()
             stats["errors"] += 1
@@ -284,6 +308,7 @@ def _take_over(db: Session, loc: Location, old: Study, new: Study) -> None:
         )
         db.execute(delete(Annotation).where(Annotation.study_id == new.id))
         db.execute(update(StudyDocument).where(StudyDocument.study_id == new.id).values(study_id=old.id))
+        db.execute(delete(StudyVideo).where(StudyVideo.study_id == new.id))
         db.execute(delete(StudyPresence).where(StudyPresence.study_id == new.id))
         rel_path, last_growth = new.rel_path, new.last_growth_at
         db.execute(delete(Study).where(Study.id == new.id))
@@ -291,6 +316,7 @@ def _take_over(db: Session, loc: Location, old: Study, new: Study) -> None:
         old.rel_path = rel_path
         old.last_growth_at = last_growth
         old.data_size = 0  # the new size is not growth of a live recording
+        old.video_sig = ""  # look for the video files beside the new path
         old.annotations_rev = (old.annotations_rev or 0) + 1
         db.commit()
     path = os.path.join(loc.path, old.rel_path)

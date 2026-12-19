@@ -78,6 +78,28 @@ export interface StudySummary {
   review: { state: ReviewState; by: string | null; at: string | null };
   assigned: { id: string; name: string; by: string | null; at: string | null } | null;
   report: "draft" | "signed" | null; // interpretation report state
+  videos: number; // video files recorded with the study that a browser can play
+}
+
+/** A video file recorded with a study. Times are seconds from the start of the recording. */
+export interface StudyVideoFile {
+  id: string;
+  start: number | null; // null: no start time is known yet
+  duration: number | null;
+  camera: string;
+  type: string;
+  codec: string;
+  source: "index" | "name" | "metadata" | "assumed" | "manual" | "";
+  detected_start: number | null;
+  aligned_by: string | null;
+  aligned_at: string | null;
+}
+
+export interface StudyVideos {
+  items: StudyVideoFile[];
+  unplayable: { count: number; types: string[] }; // files in a format browsers can't play
+  incomplete: number; // still being recorded, or unreadable
+  can_align: boolean;
 }
 
 export type ReviewState = "new" | "in_review" | "reviewed";
@@ -464,6 +486,12 @@ export const api = {
     request<{ detection: Detection; annotation: Annotation | null; warning: string | null }>("PUT", `/api/detections/${encodeURIComponent(id)}`, { status }),
   interpretation: (id: string, background = false) =>
     request<InterpretationState>("GET", `/api/studies/${encodeURIComponent(id)}/interpretation`, undefined, { background }),
+  videos: (id: string, background = false) =>
+    request<StudyVideos>("GET", `/api/studies/${encodeURIComponent(id)}/videos`, undefined, { background }),
+  /** Where a <video> element streams the file from (range requests, signed-in session). */
+  videoUrl: (id: string, video: string) => `/api/studies/${encodeURIComponent(id)}/videos/${encodeURIComponent(video)}/stream`,
+  alignVideo: (id: string, video: string, b: { start: number | null; apply_to_all: boolean }) =>
+    request<StudyVideos>("PUT", `/api/studies/${encodeURIComponent(id)}/videos/${encodeURIComponent(video)}/align`, b),
   /** The report as a PDF; a plain link, so the browser downloads it. */
   interpretationPdfUrl: (id: string) => `/api/studies/${encodeURIComponent(id)}/interpretation/pdf`,
   saveInterpretation: (id: string, b: { sections: ReportSections; structured?: StructuredFindings; template?: string; base_rev: number | null }) =>

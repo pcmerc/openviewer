@@ -13,6 +13,7 @@ export default function Timeline({
   annotations,
   onSeek,
   timeFormat,
+  videoSpans = [],
 }: {
   study: StudyDetail;
   duration: number;
@@ -21,6 +22,7 @@ export default function Timeline({
   annotations: Annotation[];
   onSeek: (t: number) => void;
   timeFormat: "clock" | "elapsed";
+  videoSpans?: { start: number; end: number }[]; // stretches of the recording that have video
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -55,6 +57,13 @@ export default function Timeline({
     ctx.roundRect(PAD, 24, Math.max(0, xOf(windowStart) - PAD), 8, 4);
     ctx.fill();
     ctx.globalAlpha = 1;
+    // video coverage: a thin band under the track
+    ctx.fillStyle = v("--video");
+    for (const s of videoSpans) {
+      const a = Math.max(0, s.start), b = Math.min(dur, Math.max(s.end, s.start));
+      if (b < 0 || a > dur) continue;
+      ctx.fillRect(xOf(a), 35, Math.max(2, xOf(b) - xOf(a)), 3);
+    }
     // comments
     for (const a of annotations) {
       const x = xOf(a.onset);

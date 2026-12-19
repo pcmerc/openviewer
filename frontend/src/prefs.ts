@@ -42,6 +42,17 @@ export interface Prefs {
   savedFilters: SavedFilter[]; // named study-list filters, this browser only
   showDashboard: boolean;
   traceColors: "single" | "hemisphere"; // colour traces by left / right / midline
+  showVideo: boolean; // open the video window when a study has video
+  videoMuted: boolean;
+  videoBox: VideoBox;
+}
+
+/** The video window over the EEG: distance from the top right corner, and size (px). */
+export interface VideoBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /** A named set of study-list filters. Never holds search text or an MRN, so no patient details. */
@@ -77,6 +88,9 @@ export const DEFAULT_PREFS: Prefs = {
   savedFilters: [],
   showDashboard: true,
   traceColors: "single",
+  showVideo: true,
+  videoMuted: true,
+  videoBox: { x: 16, y: 12, w: 400, h: 270 },
 };
 
 const KEY = "ov.prefs.v1";

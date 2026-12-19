@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -100,6 +101,14 @@ class Settings(BaseSettings):
     scan_interval_seconds: float = 10.0
     scanner_enabled: bool = True
 
+    # ---- Video ----
+    # Offer video files found beside a study (MP4 / WebM), synchronized to the EEG.
+    video_enabled: bool = True
+    # IANA time zone of the recorders (e.g. "America/Chicago"), used to read the
+    # recording time stored inside video files, which is in UTC. Empty: the
+    # server's own zone. A location can override it in the locations file.
+    timezone: str = ""
+
     # ---- Development-only login (never in production) ----
     dev_auth_enabled: bool = False
 
@@ -131,6 +140,11 @@ class Settings(BaseSettings):
                 v = getattr(self, name)
                 if v and not v.startswith("https://"):
                     raise ValueError(f"OV_{name.upper()} must be https in production")
+        if self.timezone:
+            try:
+                ZoneInfo(self.timezone)
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                raise ValueError(f"OV_TIMEZONE: unknown time zone {self.timezone!r}") from None
         if "\\n" in self.jwt_public_key:  # PEM passed through a single-line env var
             self.jwt_public_key = self.jwt_public_key.replace("\\n", "\n")
         bad = [a for a in self.jwt_algorithms if a not in ASYMMETRIC_ALGORITHMS]

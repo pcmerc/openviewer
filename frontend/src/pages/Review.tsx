@@ -1,9 +1,9 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, X,
+  EyeOff, FilePenLine, FileText, Keyboard, Link2, MessageSquare, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type Detection, type DetectionRun, type ReviewState, type StudyDetail, type Trends } from "../api";
+import { api, type Annotation, type Detection, type DetectionRun, type ReviewState, type StudyDetail, type StudyVideos, type Trends } from "../api";
 import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
 import DetectionsPanel from "../components/DetectionsPanel";
@@ -16,6 +16,7 @@ import ShortcutsDialog from "../components/ShortcutsDialog";
 import SnapshotDialog from "../components/SnapshotDialog";
 import Timeline from "../components/Timeline";
 import TrendsPanel from "../components/TrendsPanel";
+import VideoPanel from "../components/VideoPanel";
 import ViewsPanel from "../components/ViewsPanel";
 import { Ctl, initials, maskName, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
@@ -59,6 +60,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
   const snapCompare = useRef<SnapshotFn | null>(null);
   const [montageRev, setMontageRev] = useState(0);
   const [showKeys, setShowKeys] = useState(false);
+  const [videos, setVideos] = useState<StudyVideos | null>(null);
   const toast = useToast();
   const loadDetections = useCallback(
     (background = false) => api.detections(id, background).then(setDet).catch(() => {}),
@@ -108,6 +110,17 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
       alive = false;
     };
   }, [id, study?.duration_seconds, prefs.showTrends]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Video recorded with the study; looked for again as a live recording grows.
+  const videoEpoch = Math.floor((study?.duration_seconds ?? 0) / 60);
+  useEffect(() => {
+    if (!study) return;
+    let alive = true;
+    api.videos(id, videoEpoch > 0).then((r) => alive && setVideos(r)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [id, !study, videoEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Multi-user sync: a cheap poll tells us when anyone changes comments, when a
   // live recording grows, and who else has this study open.
@@ -195,6 +208,61 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
   }, [playing, prefs.playbackSpeed, prefs.pageEvery, duration, get]);
+
+  // ----- video: which moment of the recording the video window shows.
+  // Paused: the time clicked on this page, else the start of the page. Scrolling: a fixed
+  // point of the moving page. Auto-paging: a line sweeping across each page.
+  const hasVideo = !!videos && videos.items.length > 0;
+  // Files that are there but can't be offered: the button explains why instead of opening a window.
+  const videoProblem = !videos || hasVideo ? "" : [
+    videos.unplayable.count ? `${videos.unplayable.count} video file${videos.unplayable.count === 1 ? "" : "s"} with this study can't be played in a browser (${videos.unplayable.types.join(", ")}). Convert to MP4 (H.264) or WebM.` : "",
+    videos.incomplete ? `${videos.incomplete} video file${videos.incomplete === 1 ? " is" : "s are"} still being recorded or can't be read.` : "",
+  ].filter(Boolean).join(" ");
+  const videoOpen = hasVideo && prefs.showVideo;
+  const videoAnchor = useRef(0);
+  const pageShown = useRef(performance.now());
+  const videoTime = useRef<() => number>(() => 0);
+  videoTime.current = () => {
+    const v = viewRef.current;
+    let x = v.t;
+    if (playing) {
+      x += prefs.pageEvery
+        ? Math.min(v.timebase, ((performance.now() - pageShown.current) / 1000) * (v.timebase / prefs.pageEvery))
+        : videoAnchor.current;
+    } else if (cursor !== null && cursor >= v.t && cursor <= v.t + v.timebase) x = cursor;
+    return Math.min(x, Math.max(0, duration));
+  };
+  const videoOpenRef = useRef(videoOpen);
+  videoOpenRef.current = videoOpen;
+  useEffect(() => {
+    if (!playing) return;
+    const v = viewRef.current;
+    videoAnchor.current = cursor !== null && cursor >= v.t && cursor <= v.t + v.timebase ? cursor - v.t : 0;
+    pageShown.current = performance.now();
+    const at = videoTime.current;
+    return () => {
+      // Stopping: leave the cursor on the moment the video had reached, so it stays on that frame.
+      if (!videoOpenRef.current) return;
+      const x = at();
+      setCursor(x > viewRef.current.t + 0.01 ? x : null);
+    };
+  }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    pageShown.current = performance.now();
+  }, [t]);
+  // The sweeping line needs redrawing between page turns.
+  useEffect(() => {
+    if (!videoOpen || !playing || !prefs.pageEvery) return;
+    let raf = requestAnimationFrame(function loop() {
+      setDrawTick((x) => x + 1);
+      raf = requestAnimationFrame(loop);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [videoOpen, playing, prefs.pageEvery]);
+  const videoSpans = useMemo(
+    () => (videos?.items ?? []).filter((f) => f.start !== null).map((f) => ({ start: f.start as number, end: (f.start as number) + (f.duration ?? 0) })),
+    [videos],
+  );
 
   const seek = useCallback(
     (x: number) => {
@@ -311,6 +379,8 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         gotoComment(e.key.toLowerCase() === "n" ? 1 : -1);
       } else if (e.key.toLowerCase() === "g") {
         setGoto("");
+      } else if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && hasVideo) {
+        setPrefs({ showVideo: !prefs.showVideo });
       } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && prefs.viewPresets[Number(e.key) - 1]) {
         applyView(prefs.viewPresets[Number(e.key) - 1]);
       } else return;
@@ -318,7 +388,7 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, setPrefs, gotoComment, applyView, mark, study]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, study]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -425,6 +495,17 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
         <button className="btn icon" title="Snapshot of the EEG on screen, with scale bars" aria-label="Snapshot" onClick={() => setSnapshot(true)}>
           <Camera size={17} />
         </button>
+        {hasVideo && (
+          <button className={`btn icon ${videoOpen ? "active" : ""}`} title="Video, in step with the EEG (V)" aria-label="Toggle video" onClick={() => setPrefs({ showVideo: !prefs.showVideo })}>
+            <Video size={17} />
+            {videos!.items.some((f) => f.start === null) && <span className="icon-dot" />}
+          </button>
+        )}
+        {videoProblem && (
+          <button className="btn icon" title={videoProblem} aria-label="Video can't be played" onClick={() => toast(videoProblem, "warn")}>
+            <VideoOff size={17} />
+          </button>
+        )}
         <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
           <FileText size={17} />
         </button>
@@ -681,10 +762,33 @@ export default function Review({ id, initialTime }: { id: string; initialTime?: 
                 snapRef={snapMain}
                 detections={openCandidates}
                 onMeasure={setMeasured}
+                videoTime={videoOpen ? videoTime : undefined}
               />
             </div>
+            {videoOpen && videos && (
+              <VideoPanel
+                study={study}
+                data={videos}
+                timeRef={videoTime}
+                playing={playing}
+                rate={prefs.pageEvery ? tb / prefs.pageEvery : prefs.playbackSpeed}
+                cursor={cursor !== null && cursor >= t && cursor <= t + tb ? cursor : null}
+                timeFormat={prefs.timeFormat}
+                muted={prefs.videoMuted}
+                box={prefs.videoBox}
+                onBox={(b) => setPrefs({ videoBox: b })}
+                onMuted={(m) => setPrefs({ videoMuted: m })}
+                onJump={(x) => {
+                  setCursor(x);
+                  seek(x);
+                }}
+                onPause={() => setPlaying(false)}
+                onChanged={setVideos}
+                onClose={() => setPrefs({ showVideo: false })}
+              />
+            )}
           </div>
-          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} />
+          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} />
         </div>
         {showSide && sideTab === "candidates" && (
           <DetectionsPanel
