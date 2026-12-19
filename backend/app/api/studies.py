@@ -26,6 +26,7 @@ from ..eeg import (
 from ..analysis import MAP_BANDS, MAX_SPECTRUM_SECONDS, scalp_map, spectrum
 from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
+from ..formats.base import parse_date
 from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, InterpretationReport, KnownUser, Study, StudyPresence
@@ -81,23 +82,17 @@ def study_stage(rel_path: str) -> str | None:
     return None
 
 
-_DATE_FORMATS = ("%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y", "%m/%d/%y", "%Y%m%d")
-
-
 def _recorded_key(s: Study) -> datetime:
     """Recording date and time for sorting; header formats vary, so fall back to when it was found."""
-    for fmt in _DATE_FORMATS:
-        try:
-            d = datetime.strptime(s.test_date.strip(), fmt)
-        except ValueError:
-            continue
-        try:
-            h, m, *rest = (int(float(x)) for x in s.test_time.replace(".", ":").split(":")[:3])
-            d = d.replace(hour=h % 24, minute=m % 60, second=(rest[0] % 60) if rest else 0)
-        except (ValueError, TypeError):
-            pass
-        return d.replace(tzinfo=timezone.utc)
-    return aware(s.first_seen) if s.first_seen else datetime.min.replace(tzinfo=timezone.utc)
+    d = parse_date(s.test_date)
+    if d is None:
+        return aware(s.first_seen) if s.first_seen else datetime.min.replace(tzinfo=timezone.utc)
+    try:
+        h, m, *rest = (int(float(x)) for x in s.test_time.replace(".", ":").split(":")[:3])
+        d = d.replace(hour=h % 24, minute=m % 60, second=(rest[0] % 60) if rest else 0)
+    except (ValueError, TypeError):
+        pass
+    return d.replace(tzinfo=timezone.utc)
 
 
 def study_summary(s: Study, loc: Location) -> dict:
@@ -127,6 +122,7 @@ def study_summary(s: Study, loc: Location) -> dict:
             "at": s.assigned_at.isoformat() if s.assigned_at else None,
         } if s.assigned_sub else None,
         "report": s.report_state or None,  # None | draft | signed
+        "videos": (s.video_count or 0) if get_settings().video_enabled else 0,  # video files a browser can play
     }
 
 

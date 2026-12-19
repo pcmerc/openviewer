@@ -12,8 +12,23 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import numpy as np
+
+
+# Test dates as the supported headers write them.
+DATE_FORMATS = ("%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y", "%m/%d/%y", "%Y%m%d")
+
+
+def parse_date(text: str) -> datetime | None:
+    """Midnight of a header's test date, or None if it is not a date we know."""
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime((text or "").strip(), fmt)
+        except ValueError:
+            continue
+    return None
 
 
 class FormatError(ValueError):

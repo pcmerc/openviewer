@@ -76,6 +76,11 @@ class Study(Base):
     # State of the interpretation report, kept here for the study list: "" (none) | draft | signed.
     report_state: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
+    # Video recorded with the study: how many files a browser can play, and a
+    # fingerprint of the files last indexed (see video.py).
+    video_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    video_sig: Mapped[str] = mapped_column(String(64), default="", server_default="")
+
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
     last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -253,6 +258,36 @@ class StudyDocument(Base):
     uploaded_by_sub: Mapped[str] = mapped_column(String(200))
     uploaded_by_name: Mapped[str] = mapped_column(String(200), default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class StudyVideo(Base):
+    """A video file recorded with a study. The file stays in the study's folder.
+
+    ``name`` is its path relative to that folder and is never sent to browsers
+    or written to logs: file names often identify the patient. Start times are
+    seconds from the start of the recording, and may be negative.
+    """
+
+    __tablename__ = "study_videos"
+    __table_args__ = (UniqueConstraint("study_id", "name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(400))
+    size: Mapped[int] = mapped_column(BigInteger, default=0)
+    mtime_ns: Mapped[int] = mapped_column(BigInteger, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="")  # ok | incomplete | unreadable | unsupported
+    codec: Mapped[str] = mapped_column(String(8), default="")
+    camera: Mapped[str] = mapped_column(String(40), default="")
+    duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    meta_created: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Where the file starts, as worked out from the index file, its name or its metadata.
+    detected_start: Mapped[float | None] = mapped_column(Float, nullable=True)
+    start_source: Mapped[str] = mapped_column(String(16), default="")  # index | name | metadata | assumed
+    # A reader's alignment, which wins over the detected start.
+    manual_start: Mapped[float | None] = mapped_column(Float, nullable=True)
+    aligned_by_name: Mapped[str] = mapped_column(String(200), default="")
+    aligned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ReportAddendum(Base):

@@ -12,6 +12,7 @@ Example::
         path: /mnt/eeg/icu        # SMB, NFS or EFS mount
         groups: [eeg-icu]         # IdP/Cognito groups allowed to see these studies
         allow_comment_writeback: true
+        timezone: America/Chicago # optional: the recorders' time zone (see OV_TIMEZONE)
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -32,6 +34,8 @@ class Location:
     path: str  # real, absolute path
     groups: frozenset[str] = field(default_factory=frozenset)
     allow_comment_writeback: bool = True
+    # IANA zone of the recorders here, for times stored inside video files; "" = OV_TIMEZONE.
+    timezone: str = ""
 
     def contains(self, candidate: str) -> bool:
         """True if *candidate* (after resolving symlinks) is inside this location."""
@@ -64,12 +68,20 @@ def parse_locations(data: dict) -> dict[str, Location]:
         groups = entry.get("groups") or []
         if not isinstance(groups, list) or not all(isinstance(g, str) and g for g in groups):
             raise LocationError(f"location {loc_id!r}: groups must be a list of names")
+        tz = entry.get("timezone") or ""
+        if not isinstance(tz, str):
+            raise LocationError(f"location {loc_id!r}: timezone must be a zone name such as America/Chicago")
+        try:
+            ZoneInfo(tz) if tz else None
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise LocationError(f"location {loc_id!r}: unknown time zone {tz!r}") from None
         out[loc_id] = Location(
             id=loc_id,
             name=str(entry.get("name") or loc_id),
             path=os.path.realpath(path),
             groups=frozenset(groups),
             allow_comment_writeback=bool(entry.get("allow_comment_writeback", True)),
+            timezone=tz,
         )
     return out
 

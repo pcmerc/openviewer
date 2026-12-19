@@ -27,6 +27,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
 | Attached documents | Upload reports from other systems (or referral letters, scans) to a study: PDF, Word (.docx), PNG, JPEG or plain text, up to `OV_MAX_DOCUMENT_MB` (default 25). They sit at the top of the study's Report panel; drag files onto it or choose Upload. Anyone who can open the study can download them; clinicians and admins can upload. Only the uploader or an admin can delete one. The type is checked from the file's content and downloads are always attachments. Files are stored in the database (encrypted at rest with it), never in the watched folders, and follow the study if it moves to another folder. Uploads, downloads and deletions are audited without file names. |
+| Video | Video recorded with a study plays in a window over the EEG, in step with it: click the EEG to see that moment, press Space to play both (at 0.5–8×, or sweeping across each page when auto-paging), **V** to show or hide it. A line on the EEG marks the moment on screen, and the timeline shows which stretches have video. MP4 and WebM files found beside the study are streamed as they are; a reader can correct the alignment, for one file or the whole study, and the correction is shared. See [Video](#video). |
 | Structured findings and seizure log | In the Report panel, **Standardized findings (ACNS)** records the background (symmetry, posterior dominant rhythm, predominant frequency, continuity, voltage, reactivity, variability, anterior-posterior gradient, sleep transients, sporadic epileptiform discharges) and rhythmic and periodic patterns (e.g. LPD+F, GRDA, SI-BIPD with location, frequency, prevalence, duration, evolution and sharpness) from pick-lists in standardized critical care EEG terminology. The **seizure log** lists each seizure (ESz, ECSz, ESE, ECSE, BIRDs or ictal-interictal continuum) with start, end, onset and clinical signs; **From comments** fills it from the study's seizure comments. **Write into Findings** turns it all into sentences. The structured findings are part of the signed content and its SHA-256. |
 | Report PDF | **PDF** in the Report panel (or on the printable page) downloads the interpretation as a PDF: patient and recording details, the report sections, the standardized findings, the seizure log, the signature with its SHA-256, and addenda. A draft is marked as not signed on every page. The file name holds no patient details; each download is audited (`report.pdf`). |
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
@@ -71,16 +72,17 @@ backend/app/
   acns.py         standardized terminology (structured findings, seizure log)
   pdf.py          dependency-free PDF writer; report_pdf.py lays out the report
   documents.py    accepted types and safe names for attached documents
+  video.py        video files beside a study: discovery, header parsing, timing
   scanner.py      polling indexer
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log
-  api/            HTTP routes (auth, studies/comments, detections, reports, documents, admin)
+  api/            HTTP routes (auth, studies/comments, detections, reports, documents, videos, admin)
 frontend/src/
   pages/          Studies, Review, Settings, Admin, Login
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
                   AnalysisDialog, DetectionsPanel, ReportPanel, Documents,
-                  StructuredFindings, Notifications
+                  StructuredFindings, Notifications, VideoPanel
 ```
 
 ## Authentication
@@ -242,6 +244,59 @@ authors and stay editable, and comments that processing removed from the
 is moved and the original stays listed as missing in Admin. Moves between
 two different locations are not followed.
 
+### Video
+
+Video is read from the study's own folder; nothing is copied or converted.
+OpenViewer offers **MP4** (`.mp4`, `.m4v`; H.264 plays everywhere) and
+**WebM** files, which browsers play as they are. Other video files (AVI,
+ASF, WMV, MPEG, MOV, MKV) are counted and the review screen says they can't
+be played; convert them first, for example:
+
+```
+ffmpeg -i clip.avi -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart clip.mp4
+```
+
+Which files belong to a study:
+
+* files in the study's folder whose name starts with the study's file name
+  (`ST001.lay` → `ST001_cam1_….mp4`), or every video in the folder when it
+  holds a single study;
+* files in a sub-folder named after the study (`ST001/`, `ST001_video/`) or,
+  for a single-study folder, `video/` or `videos/`;
+* files listed in an index file `ST001.video.json` next to the study.
+
+When each file starts, first match wins:
+
+1. the index file: `start` (local date and time) or `offset` (seconds from
+   the start of the recording), and optionally a `camera` name;
+2. a date and time in the file name, year first: `…_2026-12-15_14-30-00.mp4`
+   or `…_20261215_143000.mp4`;
+3. the recording time stored inside the file. It is in UTC, so set
+   `OV_TIMEZONE` (or `timezone:` on the location) to the recorders' zone;
+4. a study's only video with no time of its own is taken to start with the
+   recording.
+
+```json
+{"videos": [
+  {"file": "ST001_cam1_0001.mp4", "start": "2026-12-15T14:30:00", "camera": "Bedside"},
+  {"file": "video/overview.webm", "offset": 0, "camera": "Room"}
+]}
+```
+
+Times are matched to the recording's clock sync points, so a recording that
+was paused or runs past midnight stays in step. Files that overlap in time
+are offered as cameras. A file with no time is listed as not placed until a
+reader places it. To correct the timing, a reader chooses **Align** in the
+video window, clicks a moment on the EEG, stops the video on the same moment
+and saves; the correction is stored in the database (the files are not
+changed), applies to everyone, survives rescans and can be undone.
+
+Video is streamed with HTTP range requests under the same access rules as
+the study, by an id: file names never appear in URLs, responses or logs.
+Viewing and alignment are audited (`video.view`, `video.align`). Set
+`OV_VIDEO_ENABLED=false` to turn the feature off. Behind a reverse proxy,
+allow long-lived responses and do not buffer them to disk.
+
 ## HIPAA-relevant controls
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
@@ -249,6 +304,7 @@ two different locations are not followed.
   whether they were anonymized), snapshots, assignments, spectrum and map
   views, candidate searches and reviews, interpretation report views, edits,
   signatures, addenda and PDF downloads (which sections changed, never the text),
+  video viewing and alignment (never the file name),
   document uploads, downloads and deletions (id, type, size and SHA-256,
   never the file name), two-factor events, comment changes and admin
   actions. A
@@ -447,7 +503,8 @@ order, depend on getting sample files to validate against:
   validated detector.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.
-* Video synchronization.
+* Video in formats browsers can't play (AVI, ASF, WMV, MPEG) is not converted;
+  it has to be converted to MP4 or WebM before OpenViewer can show it.
 * Rate limiting is expected at the ALB / WAF.
 * Attached documents are not virus-scanned. Downloads are always attachments
   with a type checked from the content, but scan them at the endpoint or add

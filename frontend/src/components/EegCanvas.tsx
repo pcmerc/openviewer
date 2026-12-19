@@ -65,6 +65,8 @@ interface Props {
   snapRef?: React.RefObject<SnapshotFn | null>;
   detections?: Detection[]; // open candidates, drawn as dashed markers
   onMeasure?: (m: { tA: number; tB: number } | null) => void;
+  /** The recording time the video window shows, drawn as a line (not part of snapshots). */
+  videoTime?: React.RefObject<(() => number) | null>;
 }
 
 /** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
@@ -96,7 +98,7 @@ function screenPalette(): Palette {
   };
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure }: Props) {
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -142,7 +144,23 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     const dpr = window.devicePixelRatio || 1;
     const ctx = c.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    paint(ctx, size.current.w, size.current.h, viewRef.current ?? view, screenPalette());
+    const v = viewRef.current ?? view;
+    paint(ctx, size.current.w, size.current.h, v, screenPalette());
+    const vt = videoTime?.current?.();
+    if (vt === undefined || vt < v.t - 1e-6 || vt > v.t + v.timebase) return;
+    // Where the video is: a solid line with a small flag, in its own colour.
+    const x = Math.round(GUTTER + ((vt - v.t) / v.timebase) * (size.current.w - GUTTER)) + 0.5;
+    ctx.strokeStyle = ctx.fillStyle = css("--video");
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, geom.current.plotH);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 8, 5);
+    ctx.lineTo(x, 10);
+    ctx.fill();
   };
 
   if (snapRef)

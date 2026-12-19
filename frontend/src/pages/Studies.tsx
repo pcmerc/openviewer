@@ -1,4 +1,4 @@
-import { ArrowRight, Bookmark, Brain, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, LayoutDashboard, MessageSquare, RefreshCw, Search, UserRound, Users, X } from "lucide-react";
+import { ArrowRight, Bookmark, Brain, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, LayoutDashboard, MessageSquare, RefreshCw, Search, UserRound, Users, Video, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type Annotation, type Dashboard, type Me, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
@@ -437,6 +437,11 @@ export default function Studies() {
                   <span className="tnum">{fmtDuration(s.duration_seconds)}</span>
                 )}
                 <ReviewBadge s={s} />
+                {s.videos > 0 && (
+                  <span className="has-video" title={`Video recorded with this study (${s.videos} file${s.videos === 1 ? "" : "s"})`} aria-label="Has video">
+                    <Video size={14} />
+                  </span>
+                )}
                 {s.assigned && (
                   <span className={`assignee ${me && s.assigned.id === me.sub ? "me" : ""}`} title={`Assigned to ${s.assigned.name}`}>
                     {initials(s.assigned.name)}
