@@ -1,12 +1,13 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, Link2, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
 import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
 import DetectionsPanel from "../components/DetectionsPanel";
+import EventReview from "../components/EventReview";
 import ExportDialog from "../components/ExportDialog";
 import ReportPanel from "../components/ReportPanel";
 import CommentsPanel from "../components/CommentsPanel";
@@ -45,6 +46,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const [burden, setBurden] = useState<SeizureBurden | null>(null);
   const [protocol, setProtocol] = useState<Protocol | null>(null);
   const [showProtocol, setShowProtocol] = useState(false);
+  const [showEvents, setShowEvents] = useState(false);
   const [reportTick, setReportTick] = useState(0); // the report was saved: its seizure log may have changed
   const [t, setT] = useState(initialTime ?? 0);
   const [cursor, setCursor] = useState<number | null>(null);
@@ -454,6 +456,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && showProtocol && e.key.toLowerCase() === "o" && study?.can_annotate) mark(e.shiftKey ? PROTOCOL.eyesClosed : PROTOCOL.eyesOpen);
       else if (e.key === "Escape" && showProtocol) setShowProtocol(false);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") setFocus((x) => !x);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "e") setShowEvents(true);
       else if (e.key === "Escape" && focus) setFocus(false);
       else if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
       else if (e.key === "ArrowLeft" || e.key === "PageUp") seek(cur - (e.shiftKey ? 1 : tb));
@@ -611,6 +614,14 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         </button>
         <button className={`btn icon ${prefs.showTrends ? "active" : ""}`} title="Trends" aria-label="Toggle trends" onClick={() => setPrefs({ showTrends: !prefs.showTrends })}>
           <BarChart3 size={17} />
+        </button>
+        <button
+          className={`btn icon ${showEvents ? "active" : ""}`}
+          title="Event review: every marked event and open candidate as a small clip (E)"
+          aria-label="Event review"
+          onClick={() => setShowEvents(true)}
+        >
+          <LayoutGrid size={17} />
         </button>
         <button
           className={`btn icon ${showSide && sideTab === "candidates" ? "active" : ""}`}
@@ -784,6 +795,21 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         </button>
       </div>
 
+      {showEvents && (
+        <EventReview
+          study={study}
+          annotations={annotations}
+          detections={det.items}
+          display={{ montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, sensitivity: prefs.sensitivity, layout: prefs.channelLayouts[montage] }}
+          timeFormat={prefs.timeFormat}
+          onJump={jump}
+          onChanged={() => {
+            loadAnnotations(true);
+            loadDetections(true);
+          }}
+          onClose={() => setShowEvents(false)}
+        />
+      )}
       {showKeys && <ShortcutsDialog categories={study.categories} canMark={study.can_annotate} onClose={() => setShowKeys(false)} />}
 
       {analysis && (
