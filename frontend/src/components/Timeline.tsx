@@ -21,6 +21,7 @@ export default function Timeline({
   videoSpans = [],
   protocol = null,
   read = null,
+  pinned = null,
 }: {
   study: StudyDetail;
   duration: number;
@@ -32,6 +33,7 @@ export default function Timeline({
   videoSpans?: { start: number; end: number }[]; // stretches of the recording that have video
   protocol?: Protocol | null; // activation and sleep marks: adds a band and a hypnogram
   read?: [number, number][] | null; // stretches this reader has had on screen: drawn on the track
+  pinned?: number | null; // split view: the start of the page pinned beside the current one
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -96,6 +98,15 @@ export default function Timeline({
       ctx.beginPath();
       ctx.roundRect(x - 1.5, 14, 3, 28, 1.5);
       ctx.fill();
+    }
+    // split view: the pinned page, as an outline so it reads apart from the thumb
+    if (pinned !== null) {
+      const p0 = xOf(pinned), p1 = Math.max(p0 + 6, xOf(pinned + windowLen));
+      ctx.strokeStyle = v("--accent");
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(p0 - 1, 18, p1 - p0 + 2, 20, 5);
+      ctx.stroke();
     }
     // thumb
     const x0 = xOf(windowStart), x1 = Math.max(x0 + 6, xOf(windowStart + windowLen));

@@ -118,7 +118,7 @@ def test_report_pdf(client):
 
     with dbmod.session_factory()() as db:
         evs = db.query(AuditEvent).filter(AuditEvent.action == "report.pdf").all()
-    assert len(evs) == 2 and evs[0].study_id == st["id"] and set(evs[0].detail) == {"status", "rev", "size"}
+    assert len(evs) == 2 and evs[0].study_id == st["id"] and set(evs[0].detail) == {"status", "rev", "size", "daily_notes"}
 
     # Someone without access to the location gets 404.
     other = TestClient(client.app, base_url="https://testserver")

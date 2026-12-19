@@ -160,7 +160,7 @@ function Shell({ me, onLogout, onAccountChange }: { me: Me; onLogout: () => void
       </header>
       <main className="main">
         {route.name === "studies" && <Studies />}
-        {route.name === "review" && <Review key={route.id} id={route.id} initialTime={route.t} initialPanel={route.panel} />}
+        {route.name === "review" && <Review key={route.id} id={route.id} initialTime={route.t} initialPanel={route.panel} initialPin={route.pin} />}
         {route.name === "report" && <Report key={route.id} id={route.id} />}
         {route.name === "search" && <Search me={me} />}
         {route.name === "settings" && <Settings me={me} onAccountChange={onAccountChange} />}

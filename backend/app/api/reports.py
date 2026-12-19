@@ -24,7 +24,7 @@ from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import acns, audit, report_pdf
+from .. import acns, audit, daily, report_pdf
 from ..documents import content_disposition
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, current_principal, require_roles
 from ..config import get_settings
@@ -199,12 +199,16 @@ def interpretation_pdf(study_id: str, request: Request, p: Principal = Depends(c
     try:
         rec = _open_files(study, loc)
         clock = report_pdf.Clock(study.test_time, rec.sample_times, rec.sampling_rate)
+        days = daily.plan(rec.test_date, rec.test_time, rec.sample_times, rec.sampling_rate,
+                          rec.sample_count() / rec.sampling_rate, get_settings().daily_report_hour)
     except HTTPException:  # files unavailable: times from the start time in the database
         clock = report_pdf.Clock(study.test_time, [], study.sampling_rate)
+        days = None
     rep = interpretation_out(r, addenda_for(db, study.id))
-    data = report_pdf.build(study, loc.name, rep, clock, p.display)
+    notes = daily.notes_for(db, study.id, days)
+    data = report_pdf.build(study, loc.name, rep, clock, p.display, notes)
     audit.record(p.sub, "report.pdf", actor_name=p.display, study_id=study.id, ip=p.ip,
-                 detail={"status": r.status, "rev": r.rev, "size": len(data)})
+                 detail={"status": r.status, "rev": r.rev, "size": len(data), "daily_notes": len(notes)})
     date = re.sub(r"[^0-9A-Za-z-]+", "-", study.test_date).strip("-")
     name = f"EEG report {date}{' DRAFT' if r.status != 'signed' else ''}.pdf".replace("  ", " ")
     return Response(data, media_type="application/pdf", headers={

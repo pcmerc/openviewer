@@ -132,6 +132,27 @@ export default function Report({ id }: { id: string }) {
 
         {r.interpretation && <Interpretation rep={r.interpretation} vocab={vocab} study={r} />}
 
+        {r.daily.length > 0 && (
+          <section className="card report-section report-interp">
+            <h2>Daily reports</h2>
+            {r.daily.map((d) => (
+              <div key={d.index} className="report-interp-sec">
+                <h3>
+                  Day {d.index + 1}
+                  {d.date && ` · ${new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}`}
+                  {` · ${fmtDuration(d.end - d.start)}`}
+                </h3>
+                <div className="report-interp-text">{d.text}</div>
+                <div className={d.integrity === "mismatch" ? "report-daily-sign bad" : "report-daily-sign faint"}>
+                  {d.status === "signed"
+                    ? <>Signed by {d.signed_by}{d.signed_at && ` on ${new Date(d.signed_at).toLocaleString()}`}{d.integrity === "mismatch" && ". Warning: the text no longer matches what was signed."}</>
+                    : <>Not signed{d.updated_by && `. Last changed by ${d.updated_by}`}{d.updated_at && ` on ${new Date(d.updated_at).toLocaleString()}`}.</>}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
         {withComments && <section className="card report-section">
           <h2>Comments</h2>
           {categories.length > 0 && (

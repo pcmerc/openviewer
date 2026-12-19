@@ -396,6 +396,8 @@ a.btn.disabled { opacity: .5; cursor: not-allowed; }
 .report-interp-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .report-attest { margin-top: 4px; font-style: italic; }
 .report-interp-sec.addendum { border-left: 3px solid var(--border-2); padding-left: 12px; }
+.report-daily-sign { margin-top: 4px; font-size: 12px; }
+.report-daily-sign.bad { color: var(--danger); }
 .report-sign { display: flex; gap: 10px; align-items: flex-start; padding-top: 10px; border-top: 1px solid var(--border); }
 .report-sign svg { flex-shrink: 0; margin-top: 2px; color: var(--ok); }
 .report-sign.bad svg, .report-sign.bad { color: var(--danger); }
@@ -772,7 +774,7 @@ a.btn.disabled { opacity: .5; pointer-events: auto; cursor: not-allowed; }
 .search-hit { padding: 8px 16px; font-size: 13px; align-items: baseline; }
 .search-hit + .search-hit { border-top: 1px solid var(--border); }
 .search-kind { flex-shrink: 0; align-self: center; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--surface-3); color: var(--text-2); }
-.search-kind.report, .search-kind.addendum { background: var(--accent-soft); color: var(--accent-2); }
+.search-kind.report, .search-kind.addendum, .search-kind.daily { background: var(--accent-soft); color: var(--accent-2); }
 .search-where { flex-shrink: 0; width: 132px; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-text { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
 .search-cat { font-weight: 600; }
@@ -801,7 +803,8 @@ body.ov-focus .topbar { display: none; }
   .btn.sm { height: 36px; min-height: 36px; padding: 0 12px; }
   .btn.icon { width: 40px; }
   .btn.icon.sm { width: 36px; }
-  .pane-strip { height: 40px; }
+  .pane-strip { height: 40px; gap: 4px; padding: 0 4px 0 8px; }
+  .pane-scrub { min-width: 24px; }
   .pane-strip .btn.icon.sm, .vp-head .btn.icon.sm { width: 34px; height: 34px; min-height: 34px; }
   .trends-menu .btn { width: 34px; height: 34px; min-height: 34px; }
   .trends-rows { top: 38px; gap: 12px; }
