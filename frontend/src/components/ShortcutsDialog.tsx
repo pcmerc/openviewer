@@ -34,6 +34,13 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
     ],
   },
   {
+    title: "Writing a report or a daily note",
+    keys: [
+      [".code then Space or Tab", "Put in the phrase with that code"],
+      ["F2", "Go to the next [ ] blank in the text"],
+    ],
+  },
+  {
     title: "Activation and sleep",
     keys: [
       ["M", "Open or close the Activation panel; the keys below work while it is open"],
