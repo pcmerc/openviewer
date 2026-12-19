@@ -47,7 +47,7 @@ export function Ctl<T extends string | number | null>({
 }) {
   const idx = Math.max(0, options.indexOf(value));
   return (
-    <div className="ctl" title={title}>
+    <div className="ctl" data-ctl={label} title={title}>
       <span className="ctl-label">
         {icon}
         {label}
@@ -101,7 +101,29 @@ export const CATEGORY_COLORS: Record<string, string> = {
   Event: "#38bdf8",
   Note: "#5b8cff",
   "": "#5b8cff",
+  // Activation and sleep marks (reserved categories)
+  Hyperventilation: "#2dd4bf",
+  "Photic stimulation": "#facc15",
+  "Eyes open": "#94a3b8",
+  "Eyes closed": "#94a3b8",
+  "Sleep stage": "#60a5fa",
 };
+export const PROTOCOL = {
+  hv: "Hyperventilation",
+  photic: "Photic stimulation",
+  eyesOpen: "Eyes open",
+  eyesClosed: "Eyes closed",
+  stage: "Sleep stage",
+} as const;
+export const SLEEP_STAGES = ["Awake", "N1", "N2", "N3", "REM"] as const;
+export const FLASH_RATES = [1, 3, 5, 6, 8, 10, 12, 14, 15, 16, 18, 20, 25, 30];
+/** Short label for a comment drawn on the EEG: the stage or flash rate rather than the category name. */
+export function markLabel(a: { category: string; text: string }): string {
+  if (a.category === PROTOCOL.stage && a.text) return a.text;
+  if (a.category === PROTOCOL.photic) return a.text ? `Photic ${a.text.toLowerCase() === "end" ? "end" : a.text}` : "Photic";
+  if (a.category === PROTOCOL.hv) return a.text ? `HV ${a.text.toLowerCase()}` : "HV";
+  return a.category || a.text;
+}
 export const fileCommentColor = "#3ccf91";
 // Categories added by an admin get a stable colour from their name.
 const EXTRA_COLORS = ["#f472b6", "#fb923c", "#facc15", "#2dd4bf", "#60a5fa", "#e879f9", "#94a3b8"];

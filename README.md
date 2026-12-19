@@ -21,7 +21,10 @@ Many clinicians can review and comment on the same study at the same time.
 | Notifications | The bell in the top bar counts unread notices: a study assigned to you, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), a report sent to you to co-sign or returned to you, and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback (smooth scrolling 0.5–8×, or auto-paging: a new page every 1–10 s, waiting for data), timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts (press **?** for the full list). Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment, of all comments or one category (e.g. only seizures). Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view to compare a pinned page with the current one. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
-| Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, suppression ratio. Click to jump. |
+| Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, a left-right asymmetry index, suppression ratio, an optional rhythmicity spectrogram (how far each frequency stands above the background, which makes seizures and periodic patterns stand out), and a seizure-burden row once seizures are marked: the share of each stretch marked as seizure, with the total and the worst hour. Seizure burden counts what readers marked (the report's seizure log, comments in a seizure category that have a length, and confirmed candidates), with overlaps counted once; it detects nothing. Choose which rows to show (kept in the browser), hover for the value at a time, click to jump. |
+| Activation and sleep | **Activation** in the toolbar (**M**) opens a panel that marks hyperventilation start and end (**H**), photic stimulation with its flash rate, eyes open and closed (**O**, **Shift + O**) and sleep stages (Awake, N1, N2, N3, REM: **W**, **1**, **2**, **3**, **R**). The keys work only while the panel is open, so a stray key never writes a comment. The marks are ordinary comments in reserved categories, so they are written to the `.lay`, searched and exported like any other comment. The timeline shows the procedures as bands and the stages as a hypnogram, and the usual technologist wording in file comments ("HV start", "Photic 10 Hz", "Eyes closed", "Stage N2") is recognised too. **Activation and sleep** in the Report panel writes what was done and for how long into Findings; what it showed is left to the reader. |
+| Earlier EEGs | The Report panel lists the patient's earlier EEGs: studies with the same MRN, recorded before this one, in locations you can access. In another location the patient's name has to match as well, because two sites can use one number for different people. Pick one to read its signed report (unsigned reports are not shown), see what changed in the standardized findings since then, open it in a new tab, or put the two recordings **side by side** with the same montage, filters and scale. Reading an earlier report is audited against that study. |
+| Tablets and touch | On a touch screen, swipe to turn the page, pinch sideways for seconds per page and up-down for sensitivity, tap to place the comment time and tap-and-hold to write a comment there. Controls grow to finger size, the side panel becomes a drawer on a narrow screen, and the toolbars take fewer rows. **Focus view** (**F**) hides the header and toolbars on any device. Caliper measurement still needs a mouse or trackpad. |
 | Analysis | Power spectrum of the page or a measured stretch (left and right hemisphere means, any single channel, band power table). Scalp maps of band power or voltage at a moment, on the average reference. Spike and seizure **candidates**: an on-demand search of the whole study marks possible events on the trace for a reader to confirm (which adds a comment) or dismiss; reviewed candidates survive a new search. This is an automated screening aid, not validated for diagnosis. Searches and reviews are audited. |
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
 | Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
@@ -68,6 +71,9 @@ backend/app/
   formats/        format readers (base interface, LAY/DAT, EDF/BDF)
   layfile.py      .lay parsing and comment-section editing
   eeg.py          montages, filters, decimation, trends
+  burden.py       seizure burden from what readers marked
+  protocol.py     activation procedures and sleep stages from comments
+  compare.py      what changed between two reports' standardized findings
   analysis.py     spectra and scalp maps
   detect.py       spike and seizure candidate search
   reporting.py    interpretation report sections, signing hash, search text
@@ -79,12 +85,13 @@ backend/app/
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log
-  api/            HTTP routes (auth, studies/comments, detections, reports, documents, videos, search, admin)
+  api/            HTTP routes (auth, studies/comments, detections, reports, documents, videos, search, compare, admin)
 frontend/src/
   pages/          Studies, Review, Search, Settings, Admin, Login
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
                   AnalysisDialog, DetectionsPanel, ReportPanel, Documents,
-                  StructuredFindings, Notifications, VideoPanel
+                  StructuredFindings, Notifications, VideoPanel,
+                  ProtocolPanel, PriorStudies
 ```
 
 ## Authentication
@@ -331,7 +338,9 @@ a person out of the trainee group takes effect the next time they sign in.
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
   row per user and study every 5 min), report views, EDF exports (range and
   whether they were anonymized), snapshots, assignments, spectrum and map
-  views, candidate searches and reviews, interpretation report views, edits,
+  views, candidate searches and reviews, interpretation report views
+  (including an earlier report read for comparison, recorded against that
+  study), edits,
   submissions for co-signature, recalls, returns (never the note),
   signatures, addenda and PDF downloads (which sections changed, never the text),
   searches across studies (how many words and how many studies matched, never
@@ -530,9 +539,14 @@ order, depend on getting sample files to validate against:
 
 ## Known gaps / next steps
 
-* Artifact reduction and a rhythmicity spectrogram are not implemented. The
-  spike and seizure candidate search is a simple screening aid, not a
-  validated detector.
+* Artifact reduction is not implemented. The spike and seizure candidate
+  search is a simple screening aid, not a validated detector, and the
+  rhythmicity spectrogram and seizure burden are aids for the reader, not
+  detectors.
+* Sleep stages are marked by a reader; there is no automatic staging.
+* Earlier EEGs are matched by MRN (and by name across locations). Studies
+  recorded without an MRN are not matched.
+* On touch screens, caliper measurement needs a mouse or trackpad.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.
 * Video in formats browsers can't play (AVI, ASF, WMV, MPEG) is not converted;

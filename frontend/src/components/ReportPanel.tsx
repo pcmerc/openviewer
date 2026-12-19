@@ -1,4 +1,4 @@
-import { Download, FileText, Hourglass, ListPlus, Printer, Send, ShieldAlert, ShieldCheck, Trash2, Undo2 } from "lucide-react";
+import { Activity, Download, FileText, Hourglass, ListPlus, Printer, Send, ShieldAlert, ShieldCheck, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, ApiError, type Annotation, type InterpretationState, type ReportSections, type ReportState, type ReportTemplates,
@@ -7,6 +7,7 @@ import {
 import { navigate } from "../router";
 import { fmtTime, relTime } from "../time";
 import Documents from "./Documents";
+import PriorStudies from "./PriorStudies";
 import StructuredFindingsEditor, { structuredText } from "./StructuredFindings";
 import { useToast } from "./ui";
 
@@ -34,13 +35,20 @@ export default function ReportPanel({
   timeFormat,
   onSigned,
   onStatus,
+  onSaved,
+  priorBeside = null,
+  onPriorBeside,
 }: {
   study: StudyDetail;
   annotations: Annotation[];
   timeFormat: "clock" | "elapsed";
   onSigned: () => void;
   onStatus: (s: ReportState | null) => void;
+  onSaved?: () => void; // the report was saved (its seizure log may have changed)
+  priorBeside?: string | null; // the earlier study shown beside the EEG
+  onPriorBeside?: (priorId: string | null) => void;
 }) {
+  const [savedTick, setSavedTick] = useState(0);
   const toast = useToast();
   const [state, setState] = useState<InterpretationState | null>(null);
   const [templates, setTemplates] = useState<ReportTemplates | null>(null);
@@ -118,6 +126,8 @@ export default function ReportPanel({
         savedRef.current = sent;
         savedStructRef.current = sentStruct;
         setState(s); // keep the local text: the reader may have typed on while this was saving
+        onSaved?.();
+        setSavedTick((n) => n + 1);
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) setConflict(e.message);
         else setErr((e as Error).message);
@@ -229,6 +239,22 @@ export default function ReportPanel({
     setPicking(false);
   };
 
+  // What was done (hyperventilation, photic stimulation, eye opening, sleep
+  // stages), from the marks on the recording. The reader adds what it showed.
+  const insertProtocol = async () => {
+    try {
+      const p = await api.protocol(study.id, false);
+      if (!p.text) {
+        toast("No activation or sleep marks on this recording yet. Add them with Activation in the toolbar (M).", "warn");
+        return;
+      }
+      setText((cur) => ({ ...cur, findings: cur.findings.trim() ? `${cur.findings.replace(/\s+$/, "")}\n\n${p.text}` : p.text }));
+      toast("Activation and sleep summary added to Findings", "info");
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    }
+  };
+
   const status = conflict
     ? null
     : saving
@@ -265,6 +291,7 @@ export default function ReportPanel({
       </div>
 
       <div className="side-body rp-body">
+        <PriorStudies studyId={study.id} tick={savedTick} sideBySide={priorBeside} onSideBySide={onPriorBeside} />
         <Documents studyId={study.id} />
         {err && <div className="error-banner">{err}</div>}
         {conflict && (
@@ -345,9 +372,14 @@ export default function ReportPanel({
             <div className="rp-label">
               <label htmlFor={`rp-${key}`}>{label}{key === "impression" && draft && <span className="faint"> · needed to {state?.trainee ? "send" : "sign"}</span>}</label>
               {key === "findings" && editable && annotations.length > 0 && (
-                <button className="btn ghost sm" onClick={() => setPicking((p) => !p)} title="Insert comments from the recording">
-                  <ListPlus size={14} /> Insert comments
-                </button>
+                <span className="rp-label-tools">
+                  <button className="btn ghost sm" onClick={insertProtocol} title="Add what was done: hyperventilation, photic stimulation, eye opening and sleep stages, from the marks on the recording">
+                    <Activity size={14} /> Activation and sleep
+                  </button>
+                  <button className="btn ghost sm" onClick={() => setPicking((p) => !p)} title="Insert comments from the recording">
+                    <ListPlus size={14} /> Insert comments
+                  </button>
+                </span>
               )}
             </div>
             {key === "findings" && picking && <CommentPicker study={study} annotations={annotations} timeFormat={timeFormat} onInsert={insertComments} onClose={() => setPicking(false)} />}

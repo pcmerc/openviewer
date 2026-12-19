@@ -193,3 +193,34 @@ def test_full_1020_montages_unchanged(study_root):
 
     rec = open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True)
     assert available_montages(rec) == ["referential", "average", "double_banana", "transverse"]
+
+
+def test_rhythmicity_and_asymmetry_trends(study_root):
+    from app.eeg import rhythmicity
+    from app.formats import open_recording
+
+    # A 6 Hz rhythm on a 1/f background stands out at 6 Hz and nowhere else.
+    f = np.arange(1.0, 25.5, 0.5)
+    bg = 100.0 / f
+    peak = bg.copy()
+    peak[f == 6.0] *= 40
+    r = rhythmicity(f, np.stack([peak, peak, bg]))
+    assert f[r.argmax()] == 6.0 and r.max() > 12 and np.median(r) < 1
+    assert rhythmicity(f, np.stack([bg, bg])).max() < 0.5
+
+    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True), max_columns=50)
+    times = np.array(t["times"])
+    sz = (times > 135) & (times < 160)
+    rf = np.array(t["rhythmicity"]["freqs"])
+    assert rf[0] >= 1.0 and rf[-1] <= 25.0
+    left = np.array(t["rhythmicity"]["data"]["left"])
+    right = np.array(t["rhythmicity"]["data"]["right"])
+    assert left.shape == (len(times), len(rf)) and left.min() >= 0 and left.max() <= 20
+    # The synthetic left-sided 3 Hz seizure is rhythmic on the left near 3 Hz.
+    near3 = (rf >= 2.5) & (rf <= 3.5)
+    assert left[sz][:, near3].max(axis=1).mean() > 2 * right[sz][:, near3].max(axis=1).mean()
+    assert left[sz][:, near3].max(axis=1).mean() > 2 * left[times < 100][:, near3].max(axis=1).mean()
+    # And the power moves to the left: the asymmetry index goes negative.
+    asym = np.array(t["ratios"]["asymmetry"]["all"])
+    assert len(asym) == len(times) and np.abs(asym).max() <= 1
+    assert asym[sz].mean() < -0.3 and abs(asym[times < 100].mean()) < 0.2
