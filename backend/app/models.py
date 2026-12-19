@@ -114,6 +114,9 @@ class Annotation(Base):
     duration: Mapped[float] = mapped_column(Float, default=0.0)
     category: Mapped[str] = mapped_column(String(40), default="")
     text: Mapped[str] = mapped_column(Text, default="")
+    # Channel labels the mark is about, as shown when it was made (e.g. "F7-T3").
+    # Empty or NULL: the whole recording at that time, as before.
+    channels: Mapped[list | None] = mapped_column(JSON, nullable=True)
     file_line: Mapped[str | None] = mapped_column(Text, nullable=True)
     writeback_state: Mapped[str] = mapped_column(String(16), default="pending")  # pending | written | failed
     deleted: Mapped[bool] = mapped_column(Boolean, default=False)

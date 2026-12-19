@@ -22,6 +22,7 @@ import VideoPanel from "../components/VideoPanel";
 import ViewsPanel from "../components/ViewsPanel";
 import { Ctl, initials, maskName, PROTOCOL, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
+import { layoutRows } from "../channels";
 import { HFFS, LFFS, PAGE_INTERVALS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { CoverageButton, nextUnread, unreadGaps, useCoverage } from "../components/Coverage";
@@ -52,6 +53,12 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [reportTick, setReportTick] = useState(0); // the report was saved: its seizure log may have changed
   const [t, setT] = useState(initialTime ?? 0);
   const [cursor, setCursor] = useState<number | null>(null);
+  // The channel row last clicked, offered in the comment box for a mark about that channel.
+  const [pickedChannel, setPickedChannel] = useState<string | null>(null);
+  const pickAt = useCallback((x: number, label?: string) => {
+    setCursor(x);
+    setPickedChannel(label ?? null);
+  }, []);
   const [playing, setPlaying] = useState(false);
   // On a narrow screen the side panel lies over the EEG, so it starts closed there.
   const [showSide, setShowSide] = useState(() => !!initialPanel || window.innerWidth > NARROW_PX);
@@ -200,6 +207,8 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
 
   // Use the preferred montage if it applies to this recording, else the study's best one.
   const montage = study?.montages.some((m) => m.id === prefs.montage) ? prefs.montage : study?.montages[0]?.id ?? "referential";
+  // The channel rows on screen, in display order: what a channel-specific comment can name.
+  const rowLabels = useMemo(() => layoutRows(labels, prefs.channelLayouts[montage]).map((r) => r.label), [labels, prefs.channelLayouts, montage]);
 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
   const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
@@ -999,7 +1008,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                   version={version}
                   annotations={annotations}
                   cursor={cursor}
-                  onPick={setCursor}
+                  onPick={pickAt}
                   onSize={() => {}}
                   drawTick={drawTick}
                   layout={prefs.channelLayouts[montage]}
@@ -1031,7 +1040,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                 version={version}
                 annotations={annotations}
                 cursor={cursor}
-                onPick={setCursor}
+                onPick={pickAt}
                 onSize={setPlotWidth}
                 drawTick={drawTick}
                 layout={prefs.channelLayouts[montage]}
@@ -1131,6 +1140,8 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
             }}
             onPin={(x) => pinAt(x - tb / 2)}
             composerRef={composerRef}
+            rows={rowLabels}
+            pickedChannel={pickedChannel}
           />
         )}
       </div>

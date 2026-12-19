@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import threading
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
@@ -673,6 +674,7 @@ def annotation_out(a: Annotation, p: Principal) -> dict:
         "duration": a.duration,
         "category": a.category,
         "text": a.text,
+        "channels": list(a.channels or []),
         "author": "Study file" if a.origin == "file" else (a.author_name or "Unknown"),
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "updated_at": a.updated_at.isoformat() if a.updated_at else None,
@@ -681,11 +683,16 @@ def annotation_out(a: Annotation, p: Principal) -> dict:
     }
 
 
+MAX_MARK_CHANNELS = 64
+ChannelLabel = Annotated[str, StringConstraints(max_length=40)]
+
+
 class AnnotationIn(BaseModel):
     onset: float = Field(ge=0, le=10_000_000)
     duration: float = Field(0.0, ge=0, le=86_400)
     category: str = Field("", max_length=40)
     text: str = Field("", max_length=2000)
+    channels: list[ChannelLabel] = Field(default_factory=list, max_length=MAX_MARK_CHANNELS)
 
 
 class AnnotationPatch(BaseModel):
@@ -694,6 +701,18 @@ class AnnotationPatch(BaseModel):
     duration: float | None = Field(None, ge=0, le=86_400)
     category: str | None = Field(None, max_length=40)
     text: str | None = Field(None, max_length=2000)
+    channels: list[ChannelLabel] | None = Field(None, max_length=MAX_MARK_CHANNELS)  # None: unchanged; []: all channels
+
+
+def _clean_channels(labels: list[str]) -> list[str] | None:
+    """Channel labels as they go into the study file: one line each, no brackets or commas, no repeats."""
+    out: list[str] = []
+    for raw in labels:
+        label = re.sub(r"[\[\],]", " ", sanitize_comment_text(raw, 40))
+        label = " ".join(label.split())
+        if label and label not in out:
+            out.append(label)
+    return out or None
 
 
 def _check_category(db: Session, category: str | None, current: str = "") -> None:
@@ -795,7 +814,8 @@ def create_annotation(
         raise HTTPException(422, "category or text is required")
     a = Annotation(
         study_id=study.id, origin="app", onset=round(body.onset, 3), duration=round(body.duration, 3),
-        category=body.category, text=text, created_by=p.sub, author_name=p.display, updated_by=p.sub,
+        category=body.category, text=text, channels=_clean_channels(body.channels),
+        created_by=p.sub, author_name=p.display, updated_by=p.sub,
     )
     db.add(a)
     db.flush()
@@ -830,13 +850,15 @@ def update_annotation(
     a, study, loc = _load_annotation(db, request, p, annotation_id)
     _check_version(a, body.expected_updated_at)
     _check_category(db, body.category, a.category)
-    before = {"onset": a.onset, "duration": a.duration, "category": a.category}
+    before = {"onset": a.onset, "duration": a.duration, "category": a.category, "channels": len(a.channels or [])}
     if body.onset is not None:
         a.onset = round(body.onset, 3)
     if body.duration is not None:
         a.duration = round(body.duration, 3)
     if body.category is not None:
         a.category = body.category
+    if body.channels is not None:
+        a.channels = _clean_channels(body.channels)
     old_text = a.text
     if body.text is not None:
         a.text = sanitize_comment_text(body.text, get_settings().annotation_text_max)

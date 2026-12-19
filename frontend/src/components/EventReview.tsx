@@ -1,6 +1,7 @@
 import { Check, CornerDownRight, LayoutGrid, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type Detection, type StudyDetail, type WindowData } from "../api";
+import { channelList } from "../channels";
 import { layoutRows } from "../channels";
 import type { ChannelLayout } from "../prefs";
 import { fmtDuration, fmtTime } from "../time";
@@ -191,7 +192,7 @@ export default function EventReview({
   const all = useMemo<Item[]>(() => {
     const out: Item[] = annotations.map((a) => ({
       key: `a:${a.id}`, source: "comment", onset: a.onset, duration: a.duration, label: markLabel(a) || "Comment",
-      text: a.category && markLabel(a) === a.category ? a.text : "", who: a.author, color: commentColor(a), annotation: a,
+      text: [a.category && markLabel(a) === a.category ? a.text : "", a.channels?.length ? `[${channelList(a.channels)}]` : ""].filter(Boolean).join(" "), who: a.author, color: commentColor(a), annotation: a,
     }));
     for (const d of detections) {
       if (d.status !== "candidate") continue;

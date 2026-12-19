@@ -184,7 +184,7 @@ export interface AppNotification {
 export type SearchScope = "comments" | "reports";
 /** One place a search matched. "text" is the passage around the match. */
 export type SearchHit =
-  | { kind: "comment"; id: string; onset: number; category: string; text: string; by: string; origin: "app" | "file" }
+  | { kind: "comment"; id: string; onset: number; category: string; text: string; channels?: string[]; by: string; origin: "app" | "file" }
   | { kind: "report"; section: string; text: string; status: ReportState; by: string }
   | { kind: "addendum"; text: string; by: string; at: string | null }
   | { kind: "daily"; day: number; start: number; text: string; status: "draft" | "signed"; by: string };
@@ -361,6 +361,7 @@ export interface Annotation {
   duration: number;
   category: string;
   text: string;
+  channels: string[]; // channel labels the mark is about; empty: the whole recording at that time
   author: string;
   created_at: string | null;
   updated_at: string | null;
@@ -728,11 +729,11 @@ export const api = {
 
   annotations: (id: string, background = false) =>
     request<{ items: Annotation[] }>("GET", `/api/studies/${encodeURIComponent(id)}/annotations`, undefined, { background }),
-  createAnnotation: (id: string, a: { onset: number; duration: number; category: string; text: string }) =>
+  createAnnotation: (id: string, a: { onset: number; duration: number; category: string; text: string; channels?: string[] }) =>
     request<{ annotation: Annotation; warning: string | null }>("POST", `/api/studies/${encodeURIComponent(id)}/annotations`, a),
   live: (id: string) =>
     request<{ annotations_rev: number; duration_seconds: number; viewers: string[] }>("GET", `/api/studies/${encodeURIComponent(id)}/live`, undefined, { background: true }),
-  updateAnnotation: (id: string, a: Partial<{ onset: number; duration: number; category: string; text: string; expected_updated_at: string | null }>) =>
+  updateAnnotation: (id: string, a: Partial<{ onset: number; duration: number; category: string; text: string; channels: string[]; expected_updated_at: string | null }>) =>
     request<{ annotation: Annotation; warning: string | null }>("PATCH", `/api/annotations/${encodeURIComponent(id)}`, a),
   deleteAnnotation: (id: string, expected: string | null) =>
     request<{ warning: string | null }>("DELETE", `/api/annotations/${encodeURIComponent(id)}?${qs({ expected_updated_at: expected })}`),

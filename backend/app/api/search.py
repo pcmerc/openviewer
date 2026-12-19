@@ -173,7 +173,8 @@ def search(body: SearchIn, request: Request, p: Principal = Depends(current_prin
             for a in db.scalars(select(Annotation).where(Annotation.study_id == sid, comment_match)
                                 .order_by(Annotation.onset).limit(HITS_PER_STUDY)):
                 hits.append({"kind": "comment", "id": a.id, "onset": a.onset, "category": a.category,
-                             "text": snippet(a.text, terms), "by": a.author_name, "origin": a.origin})
+                             "text": snippet(a.text, terms), "channels": list(a.channels or []),
+                             "by": a.author_name, "origin": a.origin})
         out["items"].append({"study": study_summary(s, locs[s.location_id]), "hits": hits[:HITS_PER_STUDY], "count": total})
     out["total"] = len(order)
     # The words searched for can identify a patient: only the numbers are audited.

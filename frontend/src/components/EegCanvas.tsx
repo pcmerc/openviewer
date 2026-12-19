@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Annotation, Detection, StudyDetail, WindowData } from "../api";
-import { channelGroup, layoutRows, type ChannelGroup } from "../channels";
+import { channelGroup, channelList, layoutRows, markRows, type ChannelGroup } from "../channels";
 import type { ChannelLayout } from "../prefs";
 import { fmtTime } from "../time";
 import { commentColor, markLabel } from "./ui";
@@ -57,7 +57,7 @@ interface Props {
   version: number;
   annotations: Annotation[];
   cursor: number | null;
-  onPick: (t: number) => void;
+  onPick: (t: number, label?: string) => void; // the time, and the channel row that was clicked
   onSize: (plotWidth: number) => void;
   drawTick: number;
   layout?: ChannelLayout;
@@ -326,18 +326,43 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
 
     // comment markers
     ctx.font = `600 11px ${css("--font")}`;
+    const rowLabels = rows.map((r) => r.label);
     for (const a of annotations) {
+      // A mark about particular channels is drawn on those rows: a band over
+      // its duration and a heavy line at its start. The thin line through the
+      // other rows only shows where in time it is.
+      const on = a.channels?.length ? markRows(a.channels, rowLabels) : null;
+      const col = commentColor(a);
+      if (on && a.duration > 0 && a.onset + a.duration > t0 && a.onset < t1) {
+        const xa = Math.max(GUTTER, xOf(a.onset)), xb = Math.min(w, xOf(a.onset + a.duration));
+        ctx.fillStyle = col + "2e";
+        for (const k of on) ctx.fillRect(xa, k * rowH, Math.max(1, xb - xa), rowH);
+      }
       if (a.onset < t0 || a.onset > t1) continue;
       const x = Math.round(xOf(a.onset)) + 0.5;
-      const col = commentColor(a);
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.5;
       ctx.setLineDash([]);
+      if (on) {
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 1;
+      }
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, plotH);
       ctx.stroke();
-      const text = markLabel(a).slice(0, 40);
+      ctx.globalAlpha = 1;
+      if (on) {
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (const k of on) {
+          ctx.moveTo(x, k * rowH + 1);
+          ctx.lineTo(x, (k + 1) * rowH - 1);
+        }
+        ctx.stroke();
+      }
+      const chans = channelList(a.channels, 2);
+      const text = (chans ? `${markLabel(a).slice(0, 30)} · ${chans}` : markLabel(a)).slice(0, 48);
       const tw = ctx.measureText(text).width + 14;
       ctx.fillStyle = col;
       ctx.beginPath();
@@ -520,7 +545,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       window.removeEventListener("mouseup", up);
       if (!moved) {
         setMeasure(null);
-        onPick(timeAt(x0));
+        onPick(timeAt(x0), row.label);
       }
     };
     window.addEventListener("mousemove", move);
@@ -539,6 +564,10 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   const span = (axis: "time" | "amp") => {
     const [a, b] = [...fingers.current.values()];
     return Math.max(30, axis === "time" ? Math.abs(a.x - b.x) : Math.abs(a.y - b.y));
+  };
+  const rowAt = (y: number): string | undefined => {
+    const g = geom.current;
+    return g.rows.length && g.rowH ? g.rows[Math.min(g.rows.length - 1, Math.max(0, Math.floor(y / g.rowH)))].label : undefined;
   };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.pointerType !== "touch") return;
@@ -577,7 +606,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
         if (touch.current?.kind !== "tap") return;
         touch.current.kind = "done";
         navigator.vibrate?.(12);
-        onPick(at);
+        onPick(at, rowAt(y));
         onHold?.(at);
       }, HOLD_MS);
       touch.current = { kind: "tap", x0: x, y0: y, at, hold, axis: "time", span: 0 };
@@ -628,7 +657,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     clearTimeout(g.hold);
     if (g.kind === "tap" || (g.kind === "measure" && !caliper.current?.moved)) {
       setMeasure(null);
-      onPick(g.at);
+      onPick(g.at, rowAt(g.y0));
     } else if (g.kind === "pan" && last && Math.abs(last.x - g.x0) >= SWIPE_PX) {
       onSwipe?.(last.x < g.x0 ? 1 : -1);
     }

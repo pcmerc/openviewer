@@ -178,6 +178,7 @@ export default function Search({ me }: { me: Me }) {
                     <span className="search-cat" style={{ color: categoryColor(h.category) }}><Marked text={h.category} terms={result.terms} /> </span>
                   )}
                   <Marked text={h.text} terms={result.terms} />
+                  {h.kind === "comment" && h.channels?.length ? <span className="faint mono"> [{h.channels.join(", ")}]</span> : null}
                 </span>
                 <span className="search-by faint">
                   {h.kind === "report" && h.status !== "signed" ? `${h.status === "submitted" ? "awaiting co-signature" : "draft"} · ` : ""}

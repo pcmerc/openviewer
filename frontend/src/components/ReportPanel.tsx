@@ -4,6 +4,7 @@ import {
   api, ApiError, type Annotation, type DailyReports as Daily, type InterpretationState, type ReportPhrase, type ReportPhrases, type ReportSections,
   type ReportState, type ReportTemplates, type StructuredFindings, type StudyDetail,
 } from "../api";
+import { channelList } from "../channels";
 import { navigate } from "../router";
 import { fmtTime, relTime } from "../time";
 import DailyReports, { dailySummaries } from "./DailyReports";
@@ -290,7 +291,7 @@ export default function ReportPanel({
 
   const insertComments = (picked: Annotation[]) => {
     const lines = picked.map((a) => {
-      const what = [a.category, a.text].filter(Boolean).join(": ") || "Comment";
+      const what = ([a.category, a.text].filter(Boolean).join(": ") || "Comment") + (a.channels?.length ? ` [${a.channels.join(", ")}]` : "");
       const len = a.duration > 0 ? ` (${a.duration.toFixed(0)} s)` : "";
       return `${fmtTime(study, a.onset, timeFormat)}  ${what}${len}`;
     });
@@ -683,7 +684,7 @@ function CommentPicker({ study, annotations, timeFormat, onInsert, onClose }: {
           <label key={a.id} className="rp-pick">
             <input type="checkbox" checked={on.has(a.id)} onChange={() => toggle(a.id)} />
             <span className="mono">{fmtTime(study, a.onset, timeFormat)}</span>
-            <span className="rp-pick-text">{[a.category, a.text].filter(Boolean).join(": ") || "Comment"}</span>
+            <span className="rp-pick-text">{[a.category, a.text].filter(Boolean).join(": ") || "Comment"}{a.channels?.length ? ` [${channelList(a.channels)}]` : ""}</span>
           </label>
         ))}
       </div>

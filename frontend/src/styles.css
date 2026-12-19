@@ -275,6 +275,16 @@ textarea.input { height: auto; padding: 9px 11px; resize: vertical; min-height: 
 .composer { padding: 14px 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; background: var(--surface); }
 .composer .row { display: flex; gap: 8px; }
 .cat-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chan-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.chan-all { color: var(--text-2); }
+.chan-chip { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 8px; font-family: var(--mono); font-size: 11.5px; }
+.chan-chip svg { margin: 0; }
+.chan-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 2px 8px; max-height: 148px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); font-size: 12px; }
+.chan-list label { display: flex; align-items: center; gap: 5px; min-height: 22px; font-family: var(--mono); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.chan-list .btn { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
+.report-chans { font-family: var(--mono); font-size: .92em; white-space: nowrap; }
+.comment-chans { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+@media (pointer: coarse) { .chan-chip { height: 32px; } .chan-list label { min-height: 34px; } }
 
 /* ---------- settings / admin ---------- */
 .page { flex: 1; overflow: auto; padding: 28px 32px; }
