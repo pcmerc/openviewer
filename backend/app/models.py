@@ -73,6 +73,12 @@ class Study(Base):
     assigned_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # How soon the study should be read: "" (routine) | urgent | stat, with an optional due time.
+    priority: Mapped[str] = mapped_column(String(8), default="", server_default="", index=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    priority_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    priority_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # State of the interpretation report, kept here for the study list: "" (none) | draft | signed.
     report_state: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
@@ -380,7 +386,7 @@ class Notification(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     user_sub: Mapped[str] = mapped_column(String(200), index=True)
-    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed | cosign | returned
+    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed | cosign | returned | stat
     study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
     annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     actor_name: Mapped[str] = mapped_column(String(200), default="")

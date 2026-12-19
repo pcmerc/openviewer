@@ -1,4 +1,4 @@
-import { AtSign, Bell, CheckCheck, FileCheck2, FilePen, Undo2, UserRound } from "lucide-react";
+import { AtSign, Bell, CheckCheck, FileCheck2, FilePen, Siren, Undo2, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AppNotification } from "../api";
 import { usePrefs } from "../prefs";
@@ -8,13 +8,14 @@ import { maskName, useToast } from "./ui";
 
 const POLL_MS = 30_000;
 
-const ICON = { assigned: UserRound, mention: AtSign, signed: FileCheck2, cosign: FilePen, returned: Undo2 } as const;
+const ICON = { assigned: UserRound, mention: AtSign, signed: FileCheck2, cosign: FilePen, returned: Undo2, stat: Siren } as const;
 const VERB = {
   assigned: "assigned you",
   mention: "mentioned you in a comment on",
   signed: "signed the report for",
   cosign: "sent you a report to co-sign for",
   returned: "returned your report for",
+  stat: "marked STAT",
 } as const;
 
 /** Bell with an unread count, and the list of notices for the signed-in person. */

@@ -38,7 +38,7 @@ export interface Prefs {
   jumpCategory: string; // N / P go to the next comment of this category ("" = any comment)
   commentSort: "asc" | "desc";
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
-  studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+  studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration" | "priority";
   viewPresets: ViewPreset[];
   savedFilters: SavedFilter[]; // named study-list filters, this browser only
   showDashboard: boolean;
@@ -64,6 +64,7 @@ export interface SavedFilter {
   review: "" | "needs_review" | "in_review" | "reviewed";
   assigned: "" | "me" | "unassigned";
   report: "" | "none" | "draft" | "submitted" | "signed";
+  priority?: "" | "stat" | "urgent" | "expedited" | "overdue"; // absent in filters saved before priorities existed
 }
 
 export const DEFAULT_PREFS: Prefs = {

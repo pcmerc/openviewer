@@ -79,7 +79,19 @@ export interface StudySummary {
   review: { state: ReviewState; by: string | null; at: string | null };
   assigned: { id: string; name: string; by: string | null; at: string | null } | null;
   report: ReportState | null; // interpretation report state
+  priority: StudyPriority;
   videos: number; // video files recorded with the study that a browser can play
+}
+
+export type PriorityLevel = "routine" | "urgent" | "stat";
+
+/** How soon a study should be read. "overdue": past its due time and not reviewed yet. */
+export interface StudyPriority {
+  level: PriorityLevel;
+  due_at: string | null;
+  overdue: boolean;
+  by: string | null;
+  at: string | null;
 }
 
 /** "submitted": a trainee sent the report to an attending for co-signature. */
@@ -113,15 +125,16 @@ export interface StudyFilters {
   location: string;
   stage: "" | "in_progress" | "complete";
   review: "" | "needs_review" | "in_review" | "reviewed";
-  sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+  sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration" | "priority";
   assigned: "" | "me" | "unassigned";
   report?: "" | "none" | ReportState;
+  priority?: "" | "stat" | "urgent" | "expedited" | "overdue"; // expedited: STAT or urgent, still to read
   patient?: string; // exact MRN: one patient's studies
 }
 
 export interface AppNotification {
   id: string;
-  kind: "assigned" | "mention" | "signed" | "cosign" | "returned";
+  kind: "assigned" | "mention" | "signed" | "cosign" | "returned" | "stat";
   at: string;
   read: boolean;
   actor: string;
@@ -146,6 +159,7 @@ export interface Dashboard {
   counts: Partial<{
     my_queue: number; unassigned: number; my_drafts: number; awaiting_signature: number; in_review: number; signed_7d: number;
     awaiting_cosign: number; cosign_for_me: number; my_submitted: number; returned_to_me: number;
+    stat: number; overdue: number;
   }>;
   trainee: boolean;
   turnaround_hours: number | null; // median, arrival to signed report, last 30 days
@@ -164,6 +178,9 @@ export interface StudyCounts {
   unassigned: number;
   report_draft: number;
   report_submitted: number;
+  expedited: number;
+  stat: number;
+  overdue: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -568,6 +585,8 @@ export const api = {
       undefined,
       { background },
     ),
+  setPriority: (id: string, level: PriorityLevel, due_at: string | null) =>
+    request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/priority`, { level, due_at }),
   report: (id: string) => request<StudyReport>("GET", `/api/studies/${encodeURIComponent(id)}/report`),
   /** URL of an EDF+ export; a plain link, so the browser streams the download. */
   exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>

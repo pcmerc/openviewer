@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from .models import AuditEvent, KnownUser, Notification
 
-KINDS = ("assigned", "mention", "signed", "cosign", "returned")
+KINDS = ("assigned", "mention", "signed", "cosign", "returned", "stat")
 READ_KEEP = timedelta(days=30)  # read notices are removed after this
 KEEP = timedelta(days=90)  # and unread ones after this
 

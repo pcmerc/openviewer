@@ -20,7 +20,7 @@ from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, curren
 from ..db import get_db
 from ..models import InterpretationReport, Study
 from ..notify import notify
-from .studies import _locations, eligible_readers, load_study, study_summary
+from .studies import _locations, eligible_readers, is_overdue, load_study, study_summary
 
 router = APIRouter(prefix="/api")
 
@@ -77,6 +77,9 @@ def dashboard(request: Request, p: Principal = Depends(current_principal), db: S
             "my_submitted": sum(1 for author, _ in submitted if author == p.sub),
             "returned_to_me": sum(1 for status, author, _, at in loop if status == "draft" and at and author == p.sub),
             "in_review": sum(1 for s, *_ in rows if s.review_state == "in_review"),
+            # Still to read: marked STAT, and past the due time.
+            "stat": sum(1 for s in waiting if s.priority == "stat"),
+            "overdue": sum(1 for s in waiting if is_overdue(s, now)),
             "signed_7d": sum(1 for _, at, _, _ in signed if at >= week),
         },
         "trainee": ROLE_TRAINEE in p.roles,

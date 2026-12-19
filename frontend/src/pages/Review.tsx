@@ -24,6 +24,7 @@ import { Ctl, initials, maskName, PROTOCOL, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
 import { HFFS, LFFS, PAGE_INTERVALS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
+import { PriorityBadge } from "./Studies";
 import { fmtTime, parseTimeInput } from "../time";
 
 const NARROW_PX = 900; // matches the stylesheet: below this the side panel is a drawer
@@ -529,6 +530,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         >
           {prefs.showPatientNames ? <Eye size={15} /> : <EyeOff size={15} />}
         </button>
+        <span className="review-priority"><PriorityBadge s={study} /></span>
         <div className="spacer" />
         <select
           className={`select sm review-select ${study.review.state}`}
