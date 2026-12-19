@@ -247,6 +247,7 @@ class Window:
     n_samples: int
     decimated: bool
     total_samples: int
+    ar: list[str] | None = None  # artifact reduction: kinds removed in this window; None if it was not applied
 
 
 def render_window(
@@ -258,7 +259,13 @@ def render_window(
     hff: float | None,
     notch: float | None,
     max_points: int,
+    ar: bool = False,
 ) -> Window:
+    """A window of the recording as it is drawn: montage, then filters, then decimation.
+
+    ``ar``: take artifact out first (see ``artifact.py``), on the channels as
+    recorded, so every montage shows the same cleaned signal.
+    """
     fs = info.sampling_rate
     derivs = montage if isinstance(montage, list) else build_montage(info, montage)
     if not derivs:
@@ -268,12 +275,18 @@ def render_window(
     n = int(round(duration_s * fs))
     raw, first = info.read(max(0, start - pad), n + pad + (start - max(0, start - pad)))
     lead = start - first
+    removed = None
+    if ar:
+        from . import artifact  # here, not at the top: artifact.py uses this module's channel helpers
+
+        if artifact.available(info):
+            raw, removed = artifact.reduce(info, raw, first)
     x = apply_montage(info, raw, derivs)
     x = apply_filters(x, fs, lff, hff, notch)
     x = x[:, max(0, lead): max(0, lead) + n]
     nshown = x.shape[1]
     x, dec = minmax_decimate(x, max_points)
-    return Window([d.label for d in derivs], x, start, nshown, dec, info.sample_count())
+    return Window([d.label for d in derivs], x, start, nshown, dec, info.sample_count(), removed)
 
 
 MAX_EXTRA_SAMPLES = 2_000_000  # per signal and request, whatever the header claims

@@ -229,6 +229,7 @@ export interface StudyDetail extends StudySummary {
   patient: { name: string; id: string; sex: string; birth_date: string };
   channels: string[];
   extra_signals: { label: string; unit: string; rate: number }[]; // recorded at another rate; shown under the EEG
+  artifact_reduction: { available: boolean; ecg: boolean; min_channels: number };
   montages: { id: string; name: string; custom: boolean; shared?: boolean; editable?: boolean }[];
   electrodes: { name: string; label: string; eeg: boolean }[];
   sample_times: [number, number][];
@@ -443,6 +444,8 @@ export interface ExtraData {
 }
 
 export interface WindowData {
+  /** Artifact reduction, when it was asked for: whether it could be applied and the kinds removed in this window. */
+  ar: { applied: boolean; kinds: string[] } | null;
   extra: ExtraData[];
   labels: string[];
   start_sample: number;
@@ -728,7 +731,7 @@ export const api = {
   trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),
   async window(
     id: string,
-    p: { start: number; duration: number; montage: string; lff: number | null; hff: number | null; notch: number | null; max_points: number },
+    p: { start: number; duration: number; montage: string; lff: number | null; hff: number | null; notch: number | null; max_points: number; ar?: boolean },
     signal?: AbortSignal,
   ): Promise<WindowData> {
     const raw = await request<Omit<WindowData, "channels" | "extra"> & { data: string; extra?: (Omit<ExtraData, "values"> & { data: string })[] }>(

@@ -41,7 +41,30 @@ def _pink(n: int, rng) -> np.ndarray:
     return x / (x.std() + 1e-12)
 
 
-def synth(fs: int, t0: float, seconds: float, seizure: tuple[float, float], rng) -> np.ndarray:
+BLINK_FIELD = {"Fp1": 1.0, "Fp2": 1.0, "Fz": 0.4, "F3": 0.35, "F4": 0.35, "F7": 0.3, "F8": 0.3, "Cz": 0.1, "C3": 0.08, "C4": 0.08}
+MUSCLE_FIELD = {"T3": 1.0, "F7": 0.8, "T5": 0.5, "T4": 0.9, "F8": 0.6}
+
+
+def add_artifacts(out: np.ndarray, t: np.ndarray, rng) -> None:
+    """Add eye blinks, bursts of temporal muscle and heartbeat pickup, for trying artifact reduction.
+
+    All of it is a function of the time ``t``, so a recording written a second at a time gets the same.
+    """
+    ix = {c: i for i, c in enumerate(CHANNELS)}
+    blink = np.exp(-((np.mod(t, 5.3) - 2.0) ** 2) / (2 * 0.09 ** 2))  # one every 5.3 s
+    for ch, g in BLINK_FIELD.items():
+        out[ix[ch]] -= 180 * g * blink
+    burst = (np.mod(t, 30.0) >= 10.0) & (np.mod(t, 30.0) < 16.0)  # 6 s in every 30
+    for ch, g in MUSCLE_FIELD.items():
+        noise = rng.normal(size=t.size)
+        fast = noise - np.convolve(noise, np.ones(5) / 5, mode="same")  # what is left is mostly above 25 Hz
+        out[ix[ch]] += 55 * g * fast * burst
+    for ch in CHANNELS:
+        if ch != "ECG":
+            out[ix[ch]] += (0.06 - 0.025 * POS[ch][0]) * out[ix["ECG"]]  # larger on the left
+
+
+def synth(fs: int, t0: float, seconds: float, seizure: tuple[float, float], rng, artifacts: bool = False) -> np.ndarray:
     """Spatially smooth background (so bipolar derivations look realistic) plus events."""
     n = int(seconds * fs)
     t = t0 + np.arange(n) / fs
@@ -68,6 +91,8 @@ def synth(fs: int, t0: float, seconds: float, seizure: tuple[float, float], rng)
             phase = 2 * np.pi * 3 * t
             sig += ramp * 90 * (np.sin(phase) + 2.4 * np.maximum(0, np.sin(phase)) ** 12)
         out[i] = sig
+    if artifacts:
+        add_artifacts(out, t, rng)
     return out
 
 
@@ -189,12 +214,13 @@ def main() -> None:
     ap.add_argument("--grow", type=int, default=0)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--format", choices=["lay", "edf", "bdf"], default="lay")
+    ap.add_argument("--artifacts", action="store_true", help="add eye blinks, temporal muscle bursts and heartbeat pickup")
     ap.add_argument("--extras", action="store_true", help="EDF/BDF: add SpO2 (1 Hz) and respiration (32 Hz) signals")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     rng = np.random.default_rng(a.seed)
     if a.format != "lay":
-        data = synth(a.fs, 0.0, a.minutes * 60, (120.0, 165.0), rng)
+        data = synth(a.fs, 0.0, a.minutes * 60, (120.0, 165.0), rng, a.artifacts)
         write_edf(os.path.join(a.outdir, f"{a.name}.{a.format}"), data, a.fs, a.name, a.format == "bdf",
                   [(5.0, 0.0, "Recording start (synthetic)"), (60.0, 2.0, "Eyes closed")],
                   synth_extras(a.minutes * 60, rng) if a.extras else ())
@@ -206,14 +232,14 @@ def main() -> None:
         t = 0.0
         while t < total:
             chunk = min(60.0, total - t)
-            write_block(fh, synth(a.fs, t, chunk, seizure, rng))
+            write_block(fh, synth(a.fs, t, chunk, seizure, rng, a.artifacts))
             t += chunk
     with open(os.path.join(a.outdir, f"{a.name}.lay"), "w", newline="\r\n") as fh:
         fh.write(lay_text(dat_name, a.fs, a.name))
     for _ in range(a.grow):
         time.sleep(1)
         with open(os.path.join(a.outdir, dat_name), "ab") as fh:
-            write_block(fh, synth(a.fs, t, 1.0, seizure, rng))
+            write_block(fh, synth(a.fs, t, 1.0, seizure, rng, a.artifacts))
         t += 1.0
 
 

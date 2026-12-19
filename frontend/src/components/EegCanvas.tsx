@@ -602,6 +602,23 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.fillText(fmtTime(study, s, v.timeFormat), x, plotH + AXIS / 2 + 1);
     }
 
+    // Artifact reduction: said on the EEG itself, so a snapshot says it too.
+    const arOn = chunks.filter((c) => c?.ar?.applied);
+    if (arOn.length) {
+      const kinds = [...new Set(arOn.flatMap((c) => c!.ar!.kinds))].map((k) => (k === "ecg" ? "ECG" : k));
+      const text = `Artifact reduction on${kinds.length ? `: ${kinds.join(", ")} removed` : ": nothing removed here"}`;
+      ctx.font = `600 11px ${css("--font")}`;
+      const tw = ctx.measureText(text).width + 16;
+      ctx.fillStyle = pal.candidate;
+      ctx.beginPath();
+      ctx.roundRect(GUTTER + 8, eegH - 26, tw, 20, 6);
+      ctx.fill();
+      ctx.fillStyle = "#0b0f18";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, GUTTER + 16, eegH - 15.5);
+    }
+
     // calibration mark: 10 mm tall, 1 s wide
     if (v.showCalibration && labels.length) {
       const barH = 10 * PX_PER_MM;

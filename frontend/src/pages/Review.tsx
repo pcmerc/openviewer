@@ -1,6 +1,6 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, Ruler, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, Ruler, ScanSearch, Eraser, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
@@ -68,6 +68,9 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
   // On a touch screen a one-finger drag turns the page; with this on it measures instead.
   const [measuring, setMeasuring] = useState(false);
+  // Artifact reduction. Not a saved setting: it is off again for every study that is opened,
+  // so nobody reads a cleaned-up recording without having asked for it.
+  const [ar, setAr] = useState(false);
   const touchScreen = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
   const [analysis, setAnalysis] = useState(false);
   const [plotWidth, setPlotWidth] = useState(1200);
@@ -90,6 +93,19 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [showKeys, setShowKeys] = useState(false);
   const [videos, setVideos] = useState<StudyVideos | null>(null);
   const toast = useToast();
+  const arAvailable = !!study?.artifact_reduction?.available;
+  const toggleAr = useCallback(() => {
+    if (!study) return;
+    if (!study.artifact_reduction?.available) {
+      toast(`Artifact reduction needs at least ${study.artifact_reduction?.min_channels ?? 8} EEG channels.`, "warn");
+      return;
+    }
+    setAr((on) => {
+      toast(on ? "Artifact reduction off: the EEG as recorded" : "Artifact reduction on. It can remove real activity: check anything that matters with it off.");
+      return !on;
+    });
+  }, [study, toast]);
+  useEffect(() => setAr(false), [id]);
   const loadDetections = useCallback(
     (background = false) => api.detections(id, background).then(setDet).catch(() => {}),
     [id],
@@ -217,7 +233,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   );
 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
-  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
+  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev, ar });
 
   // The earlier recording uses the same montage when it has those channels, else its own best one.
   const priorMontage = prior ? (prior.study.montages.some((m) => m.id === montage) ? montage : prior.study.montages[0]?.id ?? "referential") : montage;
@@ -527,6 +543,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && showProtocol && e.key.toLowerCase() === "o" && study?.can_annotate) mark(e.shiftKey ? PROTOCOL.eyesClosed : PROTOCOL.eyesOpen);
       else if (e.key === "Escape" && showProtocol) setShowProtocol(false);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") setFocus((x) => !x);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "a") toggleAr();
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "e") setShowEvents(true);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "s") (e.shiftKey ? swapPinned : toggleSplit)();
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "[" || e.key === "]") && compareT !== null) pagePinned(e.key === "]" ? 1 : -1);
@@ -556,7 +573,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage, toggleSplit, swapPinned, pagePinned, compareT]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage, toggleSplit, swapPinned, pagePinned, compareT, toggleAr]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -877,6 +894,19 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
         <Ctl label="LFF" value={prefs.lff} options={LFFS} onChange={(v) => setPrefs({ lff: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} title="Low-frequency filter" />
         <Ctl label="HFF" value={prefs.hff} options={HFFS} onChange={(v) => setPrefs({ hff: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} title="High-frequency filter" />
         <Ctl label="Notch" value={prefs.notch} options={[null, 50, 60]} onChange={(v) => setPrefs({ notch: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} />
+        <button
+          className={`btn ar-btn ${ar ? "active" : ""}`} aria-pressed={ar} aria-label="Artifact reduction" disabled={!study}
+          title={
+            !arAvailable
+              ? `Artifact reduction needs at least ${study?.artifact_reduction?.min_channels ?? 8} EEG channels`
+              : ar
+                ? "Artifact reduction is on: eye movement, muscle and heartbeat are taken out of what is drawn. It can also take out real activity. Click to see the EEG as recorded (A)."
+                : `Artifact reduction: take eye movement, muscle${study?.artifact_reduction?.ecg ? " and heartbeat" : ""} out of what is drawn. An aid, not a validated tool; the recording is not changed (A).`
+          }
+          onClick={toggleAr}
+        >
+          <Eraser size={14} /> AR{ar ? " on" : ""}
+        </button>
         <div className="spacer" />
         <button className="btn ghost icon" aria-label="Focus view" title="Focus view: only the EEG, no header or toolbar (F)" onClick={() => setFocus(true)}>
           <Maximize2 size={16} />

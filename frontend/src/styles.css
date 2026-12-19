@@ -935,3 +935,5 @@ body.ov-focus .topbar { display: none; }
 .daily-note .rp-signed { align-items: center; }
 .daily-note .rp-signed > div { flex: 1; }
 @media (pointer: coarse) { .daily-day { min-height: 40px; } }
+.ar-btn { gap: 5px; font-weight: 650; white-space: nowrap; }
+.ar-btn.active { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); border-color: transparent; }

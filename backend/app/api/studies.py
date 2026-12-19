@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from .. import audit, burden, daily, protocol
+from .. import artifact, audit, burden, daily, protocol
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
 from ..config import get_settings
 from ..db import get_db
@@ -379,6 +379,10 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
         "channels": [lbl for lbl, _ in rec.channels],
         # Recorded at another rate than the EEG and shown under it, in their own unit.
         "extra_signals": [{"label": e.label, "unit": e.unit, "rate": e.rate} for e in rec.extra],
+        "artifact_reduction": {
+            "available": artifact.available(rec), "ecg": artifact.ecg_column(rec) is not None,
+            "min_channels": artifact.MIN_CHANNELS,
+        },
         "montages": [{"id": k, "name": MONTAGES[k], "custom": False} for k in available_montages(rec)] + [
             {"id": m["id"], "name": m["name"], "custom": True, "shared": m["shared"], "editable": m["editable"]}
             for m in (montage_out(cm, p) for cm in visible_montages(db, p))
@@ -406,6 +410,7 @@ def get_data(
     hff: float | None = Query(None, gt=0, le=1000),
     notch: int | None = Query(None),
     max_points: int = Query(4000, ge=16),
+    ar: bool = False,
     p: Principal = Depends(current_principal),
     db: Session = Depends(get_db),
 ):
@@ -421,7 +426,7 @@ def get_data(
     if duration * rec.sampling_rate * max(1, rec.waveform_count) > 50_000_000:
         raise HTTPException(422, "requested window too large for this recording; use a shorter timebase")
     try:
-        w = render_window(rec, start, duration, _resolve_montage(db, p, rec, montage), lff, hff, notch, max_points)
+        w = render_window(rec, start, duration, _resolve_montage(db, p, rec, montage), lff, hff, notch, max_points, ar)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     extra = render_extra(rec, start, duration, max_points) if rec.extra else []
@@ -430,6 +435,8 @@ def get_data(
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
     return {
         "extra": extra,  # signals at another rate (SpO2, respiration...), each in its own unit
+        # Artifact reduction, when asked for: whether it could be applied, and the kinds removed in this window.
+        "ar": {"applied": w.ar is not None, "kinds": w.ar or []} if ar else None,
         "labels": w.labels,
         "start_sample": w.first_sample,
         "n_samples": w.n_samples,
