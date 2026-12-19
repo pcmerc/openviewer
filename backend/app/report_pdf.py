@@ -159,6 +159,7 @@ def build(study, loc_name: str, rep: dict, clock: Clock, generated_by: str, dail
             doc.paragraph(d["text"].strip())
             if d.get("integrity") == "mismatch":
                 doc.paragraph("Warning: this note no longer matches what was signed.", "F2", 9, color=RED)
+            doc.space(6)
 
     doc.heading("Signature")
     if waiting:
