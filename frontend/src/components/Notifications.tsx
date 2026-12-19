@@ -1,4 +1,4 @@
-import { AtSign, Bell, CheckCheck, FileCheck2, UserRound } from "lucide-react";
+import { AtSign, Bell, CheckCheck, FileCheck2, FilePen, Undo2, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AppNotification } from "../api";
 import { usePrefs } from "../prefs";
@@ -8,11 +8,13 @@ import { maskName, useToast } from "./ui";
 
 const POLL_MS = 30_000;
 
-const ICON = { assigned: UserRound, mention: AtSign, signed: FileCheck2 } as const;
+const ICON = { assigned: UserRound, mention: AtSign, signed: FileCheck2, cosign: FilePen, returned: Undo2 } as const;
 const VERB = {
   assigned: "assigned you",
   mention: "mentioned you in a comment on",
   signed: "signed the report for",
+  cosign: "sent you a report to co-sign for",
+  returned: "returned your report for",
 } as const;
 
 /** Bell with an unread count, and the list of notices for the signed-in person. */
@@ -96,7 +98,9 @@ export default function Notifications() {
     if (!n.read) markRead([n.id]);
     setOpen(false);
     const t = n.kind === "mention" && n.onset !== null ? `?t=${Math.max(0, Math.round((n.onset - 2) * 1000) / 1000)}` : "";
-    navigate(`/review/${n.study.id}${t}`);
+    // Report notices open the study with the report beside the EEG.
+    const panel = n.kind === "cosign" || n.kind === "returned" ? "?panel=report" : "";
+    navigate(`/review/${n.study.id}${t || panel}`);
   };
 
   return (
@@ -123,7 +127,7 @@ export default function Notifications() {
             {items === null && <div className="faint notif-empty">Loading…</div>}
             {items?.length === 0 && (
               <div className="faint notif-empty">
-                Nothing yet. You'll be told here when a study is assigned to you, someone @mentions you in a comment, or a report you worked on is signed.
+                Nothing yet. You'll be told here when a study is assigned to you, someone @mentions you in a comment, a report is sent to you to co-sign or returned to you, or a report you worked on is signed.
               </div>
             )}
             {items?.map((n) => {

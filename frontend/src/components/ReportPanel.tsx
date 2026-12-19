@@ -1,8 +1,8 @@
-import { Download, FileText, ListPlus, Printer, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { Download, FileText, Hourglass, ListPlus, Printer, Send, ShieldAlert, ShieldCheck, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, ApiError, type Annotation, type InterpretationState, type ReportSections, type ReportTemplates, type StructuredFindings,
-  type StudyDetail,
+  api, ApiError, type Annotation, type InterpretationState, type ReportSections, type ReportState, type ReportTemplates,
+  type StructuredFindings, type StudyDetail,
 } from "../api";
 import { navigate } from "../router";
 import { fmtTime, relTime } from "../time";
@@ -25,7 +25,9 @@ const POLL_MS = 15000;
 const same = (a: ReportSections, b: ReportSections) => FALLBACK_SECTIONS.every(({ key }) => a[key] === b[key]);
 const sameStruct = (a: StructuredFindings, b: StructuredFindings) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The interpretation report, written beside the EEG: shared draft, sign-off, addenda. */
+const STATUS_LABEL: Record<ReportState, string> = { draft: "Draft", submitted: "Awaiting co-signature", signed: "Signed" };
+
+/** The interpretation report, written beside the EEG: shared draft, co-signature, sign-off, addenda. */
 export default function ReportPanel({
   study,
   annotations,
@@ -37,7 +39,7 @@ export default function ReportPanel({
   annotations: Annotation[];
   timeFormat: "clock" | "elapsed";
   onSigned: () => void;
-  onStatus: (s: "draft" | "signed" | null) => void;
+  onStatus: (s: ReportState | null) => void;
 }) {
   const toast = useToast();
   const [state, setState] = useState<InterpretationState | null>(null);
@@ -51,13 +53,21 @@ export default function ReportPanel({
   const [tpl, setTpl] = useState("");
   const [picking, setPicking] = useState(false);
   const [addendum, setAddendum] = useState("");
+  // Co-signature steps that need a word first: who to ask, the attending's statement, the note sent back.
+  const [step, setStep] = useState<null | "submit" | "cosign" | "return">(null);
+  const [attendings, setAttendings] = useState<{ id: string; name: string }[] | null>(null);
+  const [reviewer, setReviewer] = useState("");
+  const [attestation, setAttestation] = useState("");
+  const [note, setNote] = useState("");
   const savedRef = useRef<ReportSections>(EMPTY); // what the server holds for the current revision
   const caretRef = useRef<number | null>(null); // where the reader last left the cursor in Findings
 
   const report = state?.report ?? null;
   const draft = report?.status === "draft";
-  const editable = !!state?.can_edit && draft && !conflict;
-  const dirty = draft && (!same(text, savedRef.current) || !sameStruct(structured, savedStructRef.current));
+  const waiting = report?.status === "submitted";
+  const can = state?.can;
+  const editable = !!report && !!can?.write && !conflict; // a trainee's submitted report is read-only for them
+  const dirty = !!report && !!can?.write && (!same(text, savedRef.current) || !sameStruct(structured, savedStructRef.current));
   const sections = templates?.sections ?? FALLBACK_SECTIONS;
 
   const statusRef = useRef(onStatus);
@@ -87,7 +97,10 @@ export default function ReportPanel({
       if (dirty || saving || conflict) return;
       api.interpretation(study.id, true).then((s) => {
         const a = s.report, b = state?.report;
-        if ((a?.rev ?? 0) !== (b?.rev ?? 0) || (a?.addenda.length ?? 0) !== (b?.addenda.length ?? 0) || !a !== !b) adopt(s);
+        if ((a?.rev ?? 0) !== (b?.rev ?? 0) || (a?.addenda.length ?? 0) !== (b?.addenda.length ?? 0) || !a !== !b) {
+          adopt(s);
+          setStep(null);
+        }
       }, () => {});
     }, POLL_MS);
     return () => clearInterval(iv);
@@ -162,6 +175,39 @@ export default function ReportPanel({
     if (!confirm("Sign this report? Signing locks it and marks the study reviewed. Later changes can only be added as addenda.")) return;
     if (await run(() => api.signInterpretation(study.id, report.rev), "Report signed")) onSigned();
   };
+  const openSubmit = () => {
+    setStep("submit");
+    api.readers(study.id).then((r) => {
+      const list = r.items.filter((x) => !x.trainee && !x.me);
+      setAttendings(list);
+      // The assigned reader is the likely attending.
+      setReviewer((cur) => cur || (list.find((x) => x.id === study.assigned?.id)?.id ?? ""));
+    }, () => setAttendings([]));
+  };
+  const submit = async () => {
+    if (!report) return;
+    if (await run(() => api.submitInterpretation(study.id, report.rev, reviewer || null), "Sent for co-signature")) setStep(null);
+  };
+  const recall = () => {
+    if (!report) return;
+    run(() => api.recallInterpretation(study.id, report.rev), "Report recalled. It is a draft again.");
+  };
+  const cosign = async () => {
+    if (!report) return;
+    if (await run(() => api.signInterpretation(study.id, report.rev, attestation), "Report co-signed")) {
+      setStep(null);
+      onSigned();
+    }
+  };
+  const sendBack = async () => {
+    if (!report) return;
+    if (await run(() => api.returnInterpretation(study.id, report.rev, note), `Returned to ${report.author ?? "the trainee"}`)) {
+      setStep(null);
+      setNote("");
+    }
+  };
+  const busy = !!conflict || dirty || saving;
+  const noImpression = !report?.sections.impression.trim();
   const addAddendum = async () => {
     if (await run(() => api.addAddendum(study.id, addendum), "Addendum added")) setAddendum("");
   };
@@ -198,7 +244,11 @@ export default function ReportPanel({
       <div className="side-head">
         <h3>
           Report
-          {report && <span className={`badge ${report.status === "signed" ? "ok" : ""}`} style={{ marginLeft: 8 }}>{report.status === "signed" ? "Signed" : "Draft"}</span>}
+          {report && (
+            <span className={`badge ${report.status === "signed" ? "ok" : waiting ? "warn" : ""}`} style={{ marginLeft: 8 }}>
+              {report.status === "signed" && report.author ? "Co-signed" : STATUS_LABEL[report.status]}
+            </span>
+          )}
         </h3>
         <span style={{ display: "flex", gap: 6 }}>
           {report && (
@@ -222,6 +272,38 @@ export default function ReportPanel({
             <span>{conflict}</span>
             <span className="faint">Your text is still below if you want to copy it.</span>
             <button className="btn sm" onClick={reload}>Load the latest version</button>
+          </div>
+        )}
+
+        {waiting && report && (
+          <div className="rp-flow">
+            <Hourglass size={15} />
+            <div>
+              <div>
+                <b>{report.author}</b> sent this report for co-signature
+                {report.submitted_at && <> · {relTime(report.submitted_at)}</>}
+                {report.reviewer && <> · asked <b>{report.reviewer}</b></>}
+              </div>
+              <div className="faint">
+                {can?.sign
+                  ? "Check it against the recording. You can change the text before you co-sign, or return it with a note."
+                  : can?.recall
+                    ? "It can't be changed while it waits. Recall it to keep working on it."
+                    : "It is waiting for an attending."}
+              </div>
+            </div>
+          </div>
+        )}
+        {draft && report?.returned && (
+          <div className="rp-flow returned">
+            <Undo2 size={15} />
+            <div>
+              <div>
+                <b>{report.returned.by}</b> returned this report{report.author && <> to <b>{report.author}</b></>}
+                {report.returned.at && <> · {relTime(report.returned.at)}</>}
+              </div>
+              {report.returned.note && <div className="rp-text">{report.returned.note}</div>}
+            </div>
           </div>
         )}
 
@@ -261,7 +343,7 @@ export default function ReportPanel({
           )}
           <div className="rp-section">
             <div className="rp-label">
-              <label htmlFor={`rp-${key}`}>{label}{key === "impression" && draft && <span className="faint"> · needed to sign</span>}</label>
+              <label htmlFor={`rp-${key}`}>{label}{key === "impression" && draft && <span className="faint"> · needed to {state?.trainee ? "send" : "sign"}</span>}</label>
               {key === "findings" && editable && annotations.length > 0 && (
                 <button className="btn ghost sm" onClick={() => setPicking((p) => !p)} title="Insert comments from the recording">
                   <ListPlus size={14} /> Insert comments
@@ -288,7 +370,11 @@ export default function ReportPanel({
             <div className={`rp-signed ${report.integrity === "mismatch" ? "bad" : ""}`}>
               {report.integrity === "mismatch" ? <ShieldAlert size={16} /> : <ShieldCheck size={16} />}
               <div>
-                <div>Signed by <b>{report.signed_by}</b> · {report.signed_at && new Date(report.signed_at).toLocaleString()}</div>
+                {report.author && (
+                  <div>Prepared by <b>{report.author}</b> (trainee){report.submitted_at && <> · sent {new Date(report.submitted_at).toLocaleString()}</>}</div>
+                )}
+                <div>{report.author ? "Co-signed" : "Signed"} by <b>{report.signed_by}</b> · {report.signed_at && new Date(report.signed_at).toLocaleString()}</div>
+                {report.attestation && <div className="rp-attest">{report.attestation}</div>}
                 {report.integrity === "mismatch" && <div>The text no longer matches what was signed. Tell an administrator.</div>}
               </div>
             </div>
@@ -309,18 +395,92 @@ export default function ReportPanel({
         )}
       </div>
 
-      {report && draft && state?.can_edit && (
+      {step === "submit" && can?.submit && (
+        <div className="rp-step">
+          <label className="rp-label" htmlFor="rp-reviewer">Send for co-signature to</label>
+          <select id="rp-reviewer" className="select" value={reviewer} onChange={(e) => setReviewer(e.target.value)}>
+            <option value="">Any attending</option>
+            {attendings?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          <span className="faint">
+            {attendings?.length === 0
+              ? "No attending for this location has signed in yet. Any attending who can see the study can still co-sign it."
+              : "The attending is notified. You can recall the report until it is co-signed."}
+          </span>
+          <div className="rp-step-foot">
+            <button className="btn ghost sm" onClick={() => setStep(null)}>Cancel</button>
+            <button className="btn primary sm" disabled={busy || attendings === null} onClick={submit}><Send size={14} /> Send</button>
+          </div>
+        </div>
+      )}
+      {step === "cosign" && can?.sign && waiting && (
+        <div className="rp-step">
+          <label className="rp-label" htmlFor="rp-attest">Your statement (part of the signed report)</label>
+          <textarea id="rp-attest" className="input rp-input" rows={3} maxLength={600} value={attestation} onChange={(e) => setAttestation(e.target.value)} />
+          <span className="faint">
+            Co-signing locks the report with {report?.author} as its author and you as the signer, and marks the study reviewed.
+          </span>
+          <div className="rp-step-foot">
+            <button className="btn ghost sm" onClick={() => setStep(null)}>Cancel</button>
+            <button className="btn primary sm" disabled={busy} onClick={cosign}><ShieldCheck size={14} /> Co-sign report</button>
+          </div>
+        </div>
+      )}
+      {step === "return" && can?.return && (
+        <div className="rp-step">
+          <label className="rp-label" htmlFor="rp-note">What should {report?.author ?? "the trainee"} change?</label>
+          <textarea id="rp-note" className="input rp-input" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} autoFocus />
+          <span className="faint">The report becomes a draft again and {report?.author ?? "the trainee"} is notified. Your own changes to the text are kept.</span>
+          <div className="rp-step-foot">
+            <button className="btn ghost sm" onClick={() => setStep(null)}>Cancel</button>
+            <button className="btn primary sm" disabled={busy} onClick={sendBack}><Undo2 size={14} /> Return report</button>
+          </div>
+        </div>
+      )}
+
+      {report && report.status !== "signed" && state?.can_edit && !step && (
         <div className="rp-foot">
           <span className="faint rp-status" aria-live="polite">{status}</span>
-          <button className="btn ghost icon sm" title="Discard draft" aria-label="Discard draft" disabled={!!conflict} onClick={discard}><Trash2 size={14} /></button>
-          <button
-            className="btn primary sm"
-            disabled={!!conflict || dirty || saving || !report.sections.impression.trim()}
-            title={!report.sections.impression.trim() ? "Write an impression first" : "Sign and lock the report"}
-            onClick={sign}
-          >
-            Sign report
-          </button>
+          {draft && <button className="btn ghost icon sm" title="Discard draft" aria-label="Discard draft" disabled={!!conflict} onClick={discard}><Trash2 size={14} /></button>}
+          {can?.recall && (
+            <button className="btn sm" disabled={!!conflict} onClick={recall} title="Take the report back to keep working on it">
+              <Undo2 size={14} /> Recall
+            </button>
+          )}
+          {can?.return && (
+            <button className="btn sm" disabled={busy} onClick={() => setStep("return")} title="Send it back to the trainee with a note">
+              Return…
+            </button>
+          )}
+          {can?.submit && (
+            <button className="btn primary sm" disabled={busy || noImpression} onClick={openSubmit}
+              title={noImpression ? "Write an impression first" : "Send the report to an attending for co-signature"}>
+              <Send size={14} /> Send for co-signature
+            </button>
+          )}
+          {can?.sign && draft && (
+            <button
+              className="btn primary sm"
+              disabled={busy || noImpression}
+              title={noImpression ? "Write an impression first" : "Sign and lock the report"}
+              onClick={sign}
+            >
+              Sign report
+            </button>
+          )}
+          {can?.sign && waiting && (
+            <button
+              className="btn primary sm"
+              disabled={busy || noImpression}
+              title={noImpression ? "Write an impression first" : `Co-sign ${report.author ?? "the trainee"}'s report`}
+              onClick={() => {
+                setAttestation((cur) => cur || state.attestation_default);
+                setStep("cosign");
+              }}
+            >
+              Co-sign…
+            </button>
+          )}
         </div>
       )}
     </aside>

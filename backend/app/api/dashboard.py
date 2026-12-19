@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles
 from ..db import get_db
 from ..models import InterpretationReport, Study
 from ..notify import notify
@@ -32,12 +32,22 @@ def dashboard(request: Request, p: Principal = Depends(current_principal), db: S
     locs = [k for k, v in _locations(request).items() if p.can_access(v)]
     now = datetime.now(timezone.utc)
     if not locs:
-        return {"counts": {}, "turnaround_hours": None, "turnaround_n": 0, "oldest_waiting": None, "workload": []}
+        return {"counts": {}, "turnaround_hours": None, "turnaround_n": 0, "oldest_waiting": None, "workload": [],
+                "trainee": ROLE_TRAINEE in p.roles}
     rows = db.execute(
         select(Study, InterpretationReport.signed_at, InterpretationReport.signed_by_name, InterpretationReport.signed_by_sub)
         .outerjoin(InterpretationReport, InterpretationReport.study_id == Study.id)
         .where(Study.location_id.in_(locs), Study.status == "ok")
     ).all()
+    # Reports in the co-signature loop: waiting for an attending, or returned to the trainee.
+    loop = db.execute(
+        select(InterpretationReport.status, InterpretationReport.author_sub, InterpretationReport.reviewer_sub,
+               InterpretationReport.returned_at)
+        .join(Study, Study.id == InterpretationReport.study_id)
+        .where(Study.location_id.in_(locs), Study.status == "ok", InterpretationReport.author_sub != "",
+               InterpretationReport.status.in_(("submitted", "draft")))
+    ).all()
+    submitted = [(author, reviewer) for status, author, reviewer, _ in loop if status == "submitted"]
     # Waiting matches the study list's "Needs review": readable and not reviewed yet.
     waiting = [s for s, *_ in rows if s.review_state != "reviewed"]
     week, month = now - timedelta(days=7), now - timedelta(days=30)
@@ -61,9 +71,15 @@ def dashboard(request: Request, p: Principal = Depends(current_principal), db: S
             "unassigned": sum(1 for s in waiting if not s.assigned_sub),
             "my_drafts": sum(1 for s, *_ in rows if s.report_state == "draft" and s.assigned_sub == p.sub),
             "awaiting_signature": sum(1 for s, *_ in rows if s.report_state == "draft"),
+            # Co-signature: everything waiting, what was asked of me, and (for a trainee) my own.
+            "awaiting_cosign": len(submitted),
+            "cosign_for_me": sum(1 for _, reviewer in submitted if reviewer == p.sub),
+            "my_submitted": sum(1 for author, _ in submitted if author == p.sub),
+            "returned_to_me": sum(1 for status, author, _, at in loop if status == "draft" and at and author == p.sub),
             "in_review": sum(1 for s, *_ in rows if s.review_state == "in_review"),
             "signed_7d": sum(1 for _, at, _, _ in signed if at >= week),
         },
+        "trainee": ROLE_TRAINEE in p.roles,
         "turnaround_hours": round(statistics.median(hours), 1) if hours else None,
         "turnaround_n": len(hours),
         "oldest_waiting": {"id": oldest.id, "hours": round((now - aware(oldest.first_seen)).total_seconds() / 3600, 1)}

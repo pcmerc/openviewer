@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from .models import AuditEvent, KnownUser, Notification
 
-KINDS = ("assigned", "mention", "signed")
+KINDS = ("assigned", "mention", "signed", "cosign", "returned")
 READ_KEEP = timedelta(days=30)  # read notices are removed after this
 KEEP = timedelta(days=90)  # and unread ones after this
 
@@ -75,6 +75,14 @@ def notify(
                                 actor_name=actor_name[:200], created_at=now))
         n += 1
     return n
+
+
+def withdraw(db: Session, kinds: Iterable[str], study_id: str) -> None:
+    """Remove unread notices that no longer apply (for example a request to
+    co-sign a report that was recalled or has been signed)."""
+    db.execute(delete(Notification).where(
+        Notification.study_id == study_id, Notification.kind.in_(tuple(kinds)), Notification.read_at.is_(None),
+    ))
 
 
 def prune(db: Session, sub: str) -> None:

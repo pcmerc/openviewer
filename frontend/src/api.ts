@@ -1,7 +1,8 @@
 // Thin, typed client for the OpenViewer API. All requests are same-origin and
 // cookie-authenticated; state-changing requests carry the session CSRF token.
 
-export type Role = "admin" | "dev" | "user";
+/** "trainee" comes with "user": a reader whose reports need an attending's co-signature. */
+export type Role = "admin" | "dev" | "user" | "trainee";
 
 export interface Me {
   sub: string;
@@ -77,9 +78,12 @@ export interface StudySummary {
   stage: "in_progress" | "complete" | null; // from the folder the study is in
   review: { state: ReviewState; by: string | null; at: string | null };
   assigned: { id: string; name: string; by: string | null; at: string | null } | null;
-  report: "draft" | "signed" | null; // interpretation report state
+  report: ReportState | null; // interpretation report state
   videos: number; // video files recorded with the study that a browser can play
 }
+
+/** "submitted": a trainee sent the report to an attending for co-signature. */
+export type ReportState = "draft" | "submitted" | "signed";
 
 /** A video file recorded with a study. Times are seconds from the start of the recording. */
 export interface StudyVideoFile {
@@ -111,13 +115,13 @@ export interface StudyFilters {
   review: "" | "needs_review" | "in_review" | "reviewed";
   sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
   assigned: "" | "me" | "unassigned";
-  report?: "" | "none" | "draft" | "signed";
+  report?: "" | "none" | ReportState;
   patient?: string; // exact MRN: one patient's studies
 }
 
 export interface AppNotification {
   id: string;
-  kind: "assigned" | "mention" | "signed";
+  kind: "assigned" | "mention" | "signed" | "cosign" | "returned";
   at: string;
   read: boolean;
   actor: string;
@@ -125,8 +129,25 @@ export interface AppNotification {
   study: { id: string; patient_name: string; patient_id: string; test_date: string; location: string };
 }
 
+export type SearchScope = "comments" | "reports";
+/** One place a search matched. "text" is the passage around the match. */
+export type SearchHit =
+  | { kind: "comment"; id: string; onset: number; category: string; text: string; by: string; origin: "app" | "file" }
+  | { kind: "report"; section: string; text: string; status: ReportState; by: string }
+  | { kind: "addendum"; text: string; by: string; at: string | null };
+export interface SearchResult {
+  terms: string[]; // the words the server looked for (for highlighting)
+  items: { study: StudySummary; hits: SearchHit[]; count: number }[];
+  total: number; // matching studies
+  locations: { id: string; name: string }[];
+}
+
 export interface Dashboard {
-  counts: Partial<{ my_queue: number; unassigned: number; my_drafts: number; awaiting_signature: number; in_review: number; signed_7d: number }>;
+  counts: Partial<{
+    my_queue: number; unassigned: number; my_drafts: number; awaiting_signature: number; in_review: number; signed_7d: number;
+    awaiting_cosign: number; cosign_for_me: number; my_submitted: number; returned_to_me: number;
+  }>;
+  trainee: boolean;
   turnaround_hours: number | null; // median, arrival to signed report, last 30 days
   turnaround_n: number;
   oldest_waiting: { id: string; hours: number } | null;
@@ -142,6 +163,7 @@ export interface StudyCounts {
   mine: number;
   unassigned: number;
   report_draft: number;
+  report_submitted: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -218,7 +240,7 @@ export interface AcnsVocab {
 }
 
 export interface Interpretation {
-  status: "draft" | "signed";
+  status: ReportState;
   template: string | null;
   sections: ReportSections;
   structured: StructuredFindings;
@@ -231,12 +253,21 @@ export interface Interpretation {
   signed_at: string | null;
   hash: string | null;
   integrity: "verified" | "mismatch" | null;
+  author: string | null; // the trainee who sent it for co-signature (kept on the signed report)
+  submitted_at: string | null;
+  reviewer: string | null; // the attending who was asked, while it waits
+  returned: { by: string; at: string | null; note: string } | null; // sent back to the trainee
+  attestation: string | null; // the attending's statement on a co-signed report
   addenda: { id: string; text: string; author: string; created_at: string | null }[];
 }
 
 export interface InterpretationState {
   report: Interpretation | null;
-  can_edit: boolean;
+  can_edit: boolean; // a reader: may start a report and add addenda
+  trainee: boolean;
+  /** What this person may do with the report as it is now. */
+  can: { write: boolean; sign: boolean; submit: boolean; recall: boolean; return: boolean };
+  attestation_default: string;
 }
 
 export interface ReportTemplate {
@@ -438,6 +469,7 @@ export const api = {
       idle_timeout_minutes: number;
       dev_groups?: string[];
       dev_admin_group?: string;
+      dev_trainee_group?: string;
     }>("GET", "/auth/config"),
   jwtExchange: (token: string, state: string) =>
     request<{ return_to: string }>("POST", "/auth/jwt/exchange", { token, state }),
@@ -498,8 +530,14 @@ export const api = {
     request<InterpretationState>("PUT", `/api/studies/${encodeURIComponent(id)}/interpretation`, b),
   discardInterpretation: (id: string, rev: number) =>
     request<InterpretationState>("DELETE", `/api/studies/${encodeURIComponent(id)}/interpretation?${qs({ base_rev: rev })}`),
-  signInterpretation: (id: string, rev: number) =>
-    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/sign`, { rev }),
+  signInterpretation: (id: string, rev: number, attestation = "") =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/sign`, { rev, attestation }),
+  submitInterpretation: (id: string, rev: number, reviewer: string | null) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/submit`, { rev, reviewer }),
+  recallInterpretation: (id: string, rev: number) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/recall`, { rev }),
+  returnInterpretation: (id: string, rev: number, note: string) =>
+    request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/return`, { rev, note }),
   addAddendum: (id: string, text: string) =>
     request<InterpretationState>("POST", `/api/studies/${encodeURIComponent(id)}/interpretation/addenda`, { text }),
   reportTemplates: () => request<ReportTemplates>("GET", "/api/report-templates"),
@@ -507,10 +545,14 @@ export const api = {
     request<ReportTemplates>("PUT", "/api/admin/report-templates", { items: items.map(({ name, sections }) => ({ name, sections })) }),
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
-  readers: (id: string) => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
+  readers: (id: string) =>
+    request<{ items: { id: string; name: string; me: boolean; trainee: boolean }[] }>("GET", `/api/studies/${encodeURIComponent(id)}/readers`),
   notifications: () => request<{ items: AppNotification[]; unread: number }>("GET", "/api/notifications"),
   unreadNotifications: () => request<{ unread: number }>("GET", "/api/notifications/unread", undefined, { background: true }),
   markNotificationsRead: (ids: string[] | null) => request<{ unread: number }>("POST", "/api/notifications/read", { ids }),
+  // POST: the words searched for can name a patient and must not appear in a URL.
+  search: (b: { q: string; scope: SearchScope[]; location: string; offset: number; limit: number }) =>
+    request<SearchResult>("POST", "/api/search", b),
   dashboard: (background = false) => request<Dashboard>("GET", "/api/dashboard", undefined, { background }),
   allReaders: () => request<{ items: { id: string; name: string; me: boolean }[] }>("GET", "/api/readers"),
   bulkAssign: (studies: string[], reader: string | null) =>

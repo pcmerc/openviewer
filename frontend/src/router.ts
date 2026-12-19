@@ -3,19 +3,22 @@ import { useEffect, useState } from "react";
 
 export type Route =
   | { name: "studies" }
-  | { name: "review"; id: string; t?: number }
+  | { name: "review"; id: string; t?: number; panel?: "report" }
   | { name: "report"; id: string }
+  | { name: "search" }
   | { name: "settings" }
   | { name: "admin" };
 
 export function parse(path: string, search = ""): Route {
   const m = /^\/review\/([0-9a-f-]{36})\/?$/.exec(path);
   if (m) {
-    const t = Number(new URLSearchParams(search).get("t"));
-    return { name: "review", id: m[1], t: Number.isFinite(t) && t > 0 ? t : undefined };
+    const q = new URLSearchParams(search);
+    const t = Number(q.get("t"));
+    return { name: "review", id: m[1], t: Number.isFinite(t) && t > 0 ? t : undefined, panel: q.get("panel") === "report" ? "report" : undefined };
   }
   const r = /^\/report\/([0-9a-f-]{36})\/?$/.exec(path);
   if (r) return { name: "report", id: r[1] };
+  if (path === "/search") return { name: "search" };
   if (path === "/settings") return { name: "settings" };
   if (path === "/admin") return { name: "admin" };
   return { name: "studies" };

@@ -62,7 +62,7 @@ export interface SavedFilter {
   stage: "" | "in_progress" | "complete";
   review: "" | "needs_review" | "in_review" | "reviewed";
   assigned: "" | "me" | "unassigned";
-  report: "" | "none" | "draft" | "signed";
+  report: "" | "none" | "draft" | "submitted" | "signed";
 }
 
 export const DEFAULT_PREFS: Prefs = {

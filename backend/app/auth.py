@@ -37,6 +37,8 @@ from .mfa import token_proves_mfa
 from .models import KnownUser, SiteSetting, UserMfa, UserSession
 
 ROLE_ADMIN, ROLE_DEV, ROLE_USER = "admin", "dev", "user"
+# A trainee is a reader (they also get the user role) who cannot sign a report alone.
+ROLE_TRAINEE = "trainee"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -228,6 +230,8 @@ def roles_for(groups: list[str], settings: Settings) -> set[str]:
         roles.add(ROLE_DEV)
     if g & set(settings.user_groups):
         roles.add(ROLE_USER)
+    if g & set(settings.trainee_groups):
+        roles.update((ROLE_USER, ROLE_TRAINEE))
     return roles
 
 
