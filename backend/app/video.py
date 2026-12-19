@@ -365,7 +365,9 @@ class Timeline:
                 e = sample / rate
                 if self.points:
                     pe, pc = self.points[-1]
-                    clock += 86400 * round((pc + (e - pe) - clock) / 86400)  # past midnight
+                    expected = pc + (e - pe)
+                    if clock < expected:  # a time of day that has passed midnight; ahead of it is a pause, however long
+                        clock += 86400 * round((expected - clock) / 86400)
                     if clock < pc or e <= pe:
                         continue
                 self.points.append((e, float(clock)))
@@ -384,16 +386,21 @@ class Timeline:
             w = when.hour * 3600 + when.minute * 60 + when.second + when.microsecond / 1e6
             while w < c0 - 3600:
                 w += 86400
-        seg = [p for p in self.points if p[1] <= w]
-        if not seg:
-            out = e0 + (w - c0)
-        else:
-            i = len(seg) - 1
-            out = seg[i][0] + (w - seg[i][1])
-            if i + 1 < len(self.points):
-                out = min(out, self.points[i + 1][0])  # inside a pause
+        out = self.at_clock(w)
         # A file dated a day or more away from the recording is not part of it.
         return out if -86400 < out < self.duration + 86400 else None
+
+    def at_clock(self, w: float) -> float:
+        """Seconds from the start of the recording at a clock time (seconds since midnight of the test date)."""
+        e0, c0 = self.points[0]
+        seg = [p for p in self.points if p[1] <= w]
+        if not seg:
+            return e0 + (w - c0)
+        i = len(seg) - 1
+        out = seg[i][0] + (w - seg[i][1])
+        if i + 1 < len(self.points):
+            out = min(out, self.points[i + 1][0])  # inside a pause
+        return out
 
 
 # ------------------------------------------------------------------- discovery

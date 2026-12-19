@@ -279,6 +279,34 @@ class InterpretationReport(Base):
     search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class DailyReport(Base):
+    """A reader's note on one day of a long recording (see daily.py for how days are cut).
+
+    A draft is shared like the report's draft and saved against a revision.
+    Signing locks it; the signer or an administrator can reopen it until the
+    final report is signed. ``start_s`` and ``end_s`` are the stretch of the
+    recording the day covered when the note was last saved.
+    """
+
+    __tablename__ = "daily_reports"
+    __table_args__ = (UniqueConstraint("study_id", "day"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    day: Mapped[int] = mapped_column(Integer)  # 0 is the day the recording started
+    start_s: Mapped[float] = mapped_column(Float, default=0.0)
+    end_s: Mapped[float] = mapped_column(Float, default=0.0)
+    text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | signed
+    rev: Mapped[int] = mapped_column(Integer, default=1)
+    updated_by_name: Mapped[str] = mapped_column(String(200), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    signed_by_sub: Mapped[str] = mapped_column(String(200), default="")
+    signed_by_name: Mapped[str] = mapped_column(String(200), default="")
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    signed_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
 class StudyDocument(Base):
     """A file a reader attached to a study, such as a report from another system.
 

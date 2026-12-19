@@ -1,11 +1,12 @@
-import { Activity, Download, FileText, Hourglass, ListPlus, Printer, Quote, Send, ShieldAlert, ShieldCheck, Trash2, Undo2 } from "lucide-react";
+import { Activity, CalendarDays, Download, FileText, Hourglass, ListPlus, Printer, Quote, Send, ShieldAlert, ShieldCheck, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, ApiError, type Annotation, type InterpretationState, type ReportPhrase, type ReportPhrases, type ReportSections,
+  api, ApiError, type Annotation, type DailyReports as Daily, type InterpretationState, type ReportPhrase, type ReportPhrases, type ReportSections,
   type ReportState, type ReportTemplates, type StructuredFindings, type StudyDetail,
 } from "../api";
 import { navigate } from "../router";
 import { fmtTime, relTime } from "../time";
+import DailyReports, { dailySummaries } from "./DailyReports";
 import Documents from "./Documents";
 import { expandCode, insertPhrase, nextField, PhraseMenu, PhrasesDialog, phrasesFor, type Edit } from "./Phrases";
 import PriorStudies from "./PriorStudies";
@@ -39,6 +40,7 @@ export default function ReportPanel({
   onSaved,
   priorBeside = null,
   onPriorBeside,
+  onSeek,
 }: {
   study: StudyDetail;
   annotations: Annotation[];
@@ -48,6 +50,7 @@ export default function ReportPanel({
   onSaved?: () => void; // the report was saved (its seizure log may have changed)
   priorBeside?: string | null; // the earlier study shown beside the EEG
   onPriorBeside?: (priorId: string | null) => void;
+  onSeek?: (t: number) => void; // show the recording from this time
 }) {
   const [savedTick, setSavedTick] = useState(0);
   const toast = useToast();
@@ -73,6 +76,7 @@ export default function ReportPanel({
   const [phrases, setPhrases] = useState<ReportPhrases | null>(null);
   const [phraseMenu, setPhraseMenu] = useState<Key | null>(null); // the section whose phrase list is open
   const [managing, setManaging] = useState(false);
+  const [daily, setDaily] = useState<Daily | null>(null); // a note per day, for recordings longer than a day
   const caretsRef = useRef<Partial<Record<Key, number>>>({}); // the cursor in each section when it was last left
   const selectRef = useRef<{ key: Key; start: number; end: number } | null>(null); // selection to restore after an insert
 
@@ -104,6 +108,8 @@ export default function ReportPanel({
       setTpl((cur) => cur || t.items[0]?.name || "");
     }, () => {});
     api.reportPhrases().then(setPhrases, () => {});
+    setDaily(null);
+    api.daily(study.id).then(setDaily, () => {});
   }, [study.id, adopt]);
 
   // After a phrase goes in, put the cursor on its first blank (or behind it).
@@ -119,6 +125,7 @@ export default function ReportPanel({
   // Pick up a colleague's changes while this reader is not typing.
   useEffect(() => {
     const iv = setInterval(() => {
+      if (daily && daily.days.length > 1) api.daily(study.id, true).then(setDaily, () => {});
       if (dirty || saving || conflict) return;
       api.interpretation(study.id, true).then((s) => {
         const a = s.report, b = state?.report;
@@ -129,7 +136,7 @@ export default function ReportPanel({
       }, () => {});
     }, POLL_MS);
     return () => clearInterval(iv);
-  }, [study.id, dirty, saving, conflict, state, adopt]);
+  }, [study.id, dirty, saving, conflict, state, adopt, daily]);
 
   // Autosave the draft shortly after typing stops.
   useEffect(() => {
@@ -200,7 +207,10 @@ export default function ReportPanel({
   const sign = async () => {
     if (!report) return;
     if (!confirm("Sign this report? Signing locks it and marks the study reviewed. Later changes can only be added as addenda.")) return;
-    if (await run(() => api.signInterpretation(study.id, report.rev), "Report signed")) onSigned();
+    if (await run(() => api.signInterpretation(study.id, report.rev), "Report signed")) {
+      onSigned();
+      api.daily(study.id, true).then(setDaily, () => {});
+    }
   };
   const openSubmit = () => {
     setStep("submit");
@@ -224,6 +234,7 @@ export default function ReportPanel({
     if (await run(() => api.signInterpretation(study.id, report.rev, attestation), "Report co-signed")) {
       setStep(null);
       onSigned();
+      api.daily(study.id, true).then(setDaily, () => {});
     }
   };
   const sendBack = async () => {
@@ -292,6 +303,24 @@ export default function ReportPanel({
     setPicking(false);
   };
 
+  const insertAtCaret = (block: string) => {
+    const cur = text.findings;
+    const at = Math.min(caretRef.current ?? cur.length, cur.length);
+    const before = cur.slice(0, at).replace(/\s+$/, ""), after = cur.slice(at).replace(/^\s+/, "");
+    const value = [before, block, after].filter(Boolean).join("\n\n");
+    if (value.length > 8000) {
+      toast("That would make Findings longer than 8,000 characters.", "warn");
+      return false;
+    }
+    set("findings", value);
+    caretRef.current = (before ? before.length + 2 : 0) + block.length;
+    return true;
+  };
+  const insertDaily = () => {
+    if (daily && insertAtCaret(dailySummaries(daily))) toast("Daily notes added to Findings", "info");
+  };
+  const hasDailyNotes = !!daily && daily.days.length > 1 && daily.days.some((d) => d.note?.text.trim());
+
   // What was done (hyperventilation, photic stimulation, eye opening, sleep
   // stages), from the marks on the recording. The reader adds what it showed.
   const insertProtocol = async () => {
@@ -346,6 +375,7 @@ export default function ReportPanel({
       <div className="side-body rp-body">
         <PriorStudies studyId={study.id} tick={savedTick} sideBySide={priorBeside} onSideBySide={onPriorBeside} />
         <Documents studyId={study.id} />
+        {daily && daily.days.length > 1 && <DailyReports studyId={study.id} daily={daily} onChange={setDaily} phrases={phrases} onSeek={onSeek} />}
         {err && <div className="error-banner">{err}</div>}
         {conflict && (
           <div className="rp-conflict">
@@ -426,6 +456,11 @@ export default function ReportPanel({
               <label htmlFor={`rp-${key}`}>{label}{key === "impression" && draft && <span className="faint"> · needed to {state?.trainee ? "send" : "sign"}</span>}</label>
               {editable && (
                 <span className="rp-label-tools">
+                  {key === "findings" && hasDailyNotes && (
+                    <button className="btn ghost sm" onClick={insertDaily} title="Add each day's note, with its date">
+                      <CalendarDays size={14} /> Daily notes
+                    </button>
+                  )}
                   {key === "findings" && annotations.length > 0 && (
                     <>
                       <button className="btn ghost sm" onClick={insertProtocol} title="Add what was done: hyperventilation, photic stimulation, eye opening and sleep stages, from the marks on the recording">

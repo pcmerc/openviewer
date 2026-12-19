@@ -618,6 +618,12 @@ def seizure_burden(study_id: str, request: Request, p: Principal = Depends(curre
     have a length, and confirmed seizure candidates; overlaps count once.
     """
     study, _ = load_study(db, request, p, study_id)
+    marks, sources = seizure_marks(db, study)
+    return {**burden.summarize(marks, study.duration_seconds), "sources": sources}
+
+
+def seizure_marks(db: Session, study: Study) -> tuple[list[tuple[float, float]], dict[str, int]]:
+    """The stretches readers marked as seizure, and how many came from each source."""
     marks: list[tuple[float, float]] = []
     sources = {"log": 0, "comments": 0, "candidates": 0}
     rep = db.get(InterpretationReport, study.id)
@@ -636,7 +642,7 @@ def seizure_burden(study_id: str, request: Request, p: Principal = Depends(curre
     )):
         marks.append((d.onset, d.onset + d.duration))
         sources["candidates"] += 1
-    return {**burden.summarize(marks, study.duration_seconds), "sources": sources}
+    return marks, sources
 
 
 @router.get("/studies/{study_id}/protocol")

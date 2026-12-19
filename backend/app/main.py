@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
 from .api import (
-    admin, auth_routes, compare as compare_api, coverage as coverage_api, dashboard, detections, documents, mfa_routes, montages, notifications,
+    admin, auth_routes, compare as compare_api, coverage as coverage_api, daily as daily_api, dashboard, detections, documents, mfa_routes, montages, notifications,
     phrases, reports, search, studies, videos,
 )
 from .config import get_settings
@@ -111,6 +111,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     app.include_router(compare_api.router)
     app.include_router(phrases.router)
     app.include_router(coverage_api.router)
+    app.include_router(daily_api.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

@@ -84,6 +84,37 @@ export interface StudySummary {
 }
 
 /** The stretches of a recording that have been on screen: [start, end] in seconds. */
+export interface DailyNote {
+  text: string;
+  status: "draft" | "signed";
+  rev: number;
+  updated_by: string | null;
+  updated_at: string | null;
+  signed_by: string | null;
+  signed_by_me: boolean;
+  signed_at: string | null;
+  integrity: "ok" | "mismatch" | null;
+}
+/** One day of a long recording, with the reader's note for it. */
+export interface DailyDay {
+  index: number;
+  start: number; // seconds from the start of the recording
+  end: number;
+  start_at: string | null; // the recording's own clock, no time zone
+  date: string | null;
+  seizures: { events: number; seconds: number };
+  comments: number;
+  note: DailyNote | null;
+  can: { write: boolean; sign: boolean; reopen: boolean };
+}
+export interface DailyReports {
+  days: DailyDay[];
+  boundary_hour: number;
+  frozen: boolean; // the final report is signed
+  can_edit: boolean;
+  trainee: boolean;
+}
+
 export interface Coverage {
   duration: number;
   mine: { spans: [number, number][]; seconds: number; fraction: number };
@@ -642,6 +673,14 @@ export const api = {
   reportTemplates: () => request<ReportTemplates>("GET", "/api/report-templates"),
   saveReportTemplates: (items: ReportTemplate[]) =>
     request<ReportTemplates>("PUT", "/api/admin/report-templates", { items: items.map(({ name, sections }) => ({ name, sections })) }),
+  daily: (id: string, background = false) =>
+    request<DailyReports>("GET", `/api/studies/${encodeURIComponent(id)}/daily`, undefined, { background }),
+  saveDaily: (id: string, day: number, text: string, base_rev: number | null) =>
+    request<DailyReports>("PUT", `/api/studies/${encodeURIComponent(id)}/daily/${day}`, { text, base_rev }),
+  signDaily: (id: string, day: number, rev: number) =>
+    request<DailyReports>("POST", `/api/studies/${encodeURIComponent(id)}/daily/${day}/sign`, { rev }),
+  reopenDaily: (id: string, day: number, rev: number) =>
+    request<DailyReports>("POST", `/api/studies/${encodeURIComponent(id)}/daily/${day}/reopen`, { rev }),
   reportPhrases: () => request<ReportPhrases>("GET", "/api/report-phrases"),
   saveMyPhrases: (items: ReportPhrase[]) => request<ReportPhrases>("PUT", "/api/report-phrases", { items }),
   saveSharedPhrases: (items: ReportPhrase[]) => request<ReportPhrases>("PUT", "/api/admin/report-phrases", { items }),

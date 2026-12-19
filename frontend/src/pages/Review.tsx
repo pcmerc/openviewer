@@ -1054,6 +1054,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
             onSaved={() => setReportTick((n) => n + 1)}
             priorBeside={prior?.study.id ?? null}
             onPriorBeside={openPrior}
+            onSeek={(x) => seek(x)}
           />
         )}
         {showSide && sideTab === "comments" && (
