@@ -1,6 +1,6 @@
-import { ArrowRight, Bookmark, Brain, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, LayoutDashboard, MessageSquare, RefreshCw, Search, UserRound, Users, Video, X } from "lucide-react";
+import { ArrowRight, Bookmark, Brain, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, LayoutDashboard, MessageSquare, RefreshCw, Search, Siren, Timer, UserRound, Users, Video, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type Annotation, type Dashboard, type Me, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
+import { api, type Annotation, type Dashboard, type Me, type PriorityLevel, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
 import { usePrefs, type SavedFilter } from "../prefs";
 import { navigate } from "../router";
@@ -16,7 +16,37 @@ const SORTS: [StudyFilters["sort"], string][] = [
   ["recorded_asc", "Recorded, oldest first"],
   ["name", "Patient name"],
   ["duration", "Longest first"],
+  ["priority", "Priority and due time"],
 ];
+
+/** "in 2 h", "in 3 d", or how late it is. */
+export function dueText(iso: string, now = Date.now()): string {
+  const min = Math.round((new Date(iso).getTime() - now) / 60000);
+  const a = Math.abs(min);
+  const span = a < 60 ? `${Math.max(1, a)} min` : a < 48 * 60 ? `${Math.round(a / 6) / 10} h` : `${Math.round(a / 1440)} d`;
+  return min < 0 ? `${span} overdue` : `due in ${span}`;
+}
+
+/** STAT or urgent, and the due time while the study is still to be read. */
+export function PriorityBadge({ s }: { s: StudySummary }) {
+  const p = s.priority;
+  const open = s.review.state !== "reviewed";
+  const when = p.due_at ? new Date(p.due_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+  return (
+    <>
+      {p.level !== "routine" && (
+        <span className={`badge ${p.level === "stat" ? "err" : "warn"} ${open ? "" : "done"}`} title={`${p.level === "stat" ? "STAT" : "Urgent"}${p.by ? `, set by ${p.by}` : ""}`}>
+          {p.level === "stat" ? <><Siren size={11} /> STAT</> : "Urgent"}
+        </span>
+      )}
+      {p.due_at && open && (
+        <span className={`due ${p.overdue ? "late" : ""}`} title={`Due ${when}`}>
+          <Timer size={11} /> {dueText(p.due_at)}
+        </span>
+      )}
+    </>
+  );
+}
 
 export function ReviewBadge({ s }: { s: StudySummary }) {
   if (s.report === "signed")
@@ -48,7 +78,7 @@ export function ReviewBadge({ s }: { s: StudySummary }) {
 }
 
 type View = Omit<SavedFilter, "name">;
-const NO_FILTERS: View = { location: "", stage: "", review: "", assigned: "", report: "" };
+const NO_FILTERS: Required<View> = { location: "", stage: "", review: "", assigned: "", report: "", priority: "" };
 
 const fmtHours = (h: number) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h * 10) / 10} h` : `${Math.round(h / 24)} d`);
 
@@ -56,7 +86,7 @@ const fmtHours = (h: number) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min
 function DashboardStrip({ d, view, onView, onOpen }: { d: Dashboard; view: View; onView: (v: Partial<View>) => void; onOpen: (id: string) => void }) {
   const [team, setTeam] = useState(false);
   const c = d.counts;
-  const is = (v: Partial<View>) => Object.entries({ ...NO_FILTERS, ...v }).every(([k, x]) => view[k as keyof View] === x || k === "location");
+  const is = (v: Partial<View>) => Object.entries({ ...NO_FILTERS, ...v }).every(([k, x]) => (view[k as keyof View] ?? "") === x || k === "location");
   const tiles: { k: string; n: number | undefined; v: Partial<View>; title: string }[] = [
     { k: "My queue", n: c.my_queue, v: { assigned: "me", review: "needs_review" }, title: "Assigned to you, not reviewed yet" },
     { k: "Unassigned", n: c.unassigned, v: { assigned: "unassigned", review: "needs_review" }, title: "Waiting for a reader: not assigned, not reviewed yet" },
@@ -70,13 +100,19 @@ function DashboardStrip({ d, view, onView, onOpen }: { d: Dashboard; view: View;
             : `Trainee reports waiting for an attending's co-signature (${c.cosign_for_me ?? 0} sent to you)`,
         }]
       : []),
+    ...(c.stat || view.priority === "stat"
+      ? [{ k: "STAT", n: c.stat, v: { priority: "stat" } as Partial<View>, title: "Marked STAT and not reviewed yet" }]
+      : []),
+    ...(c.overdue || view.priority === "overdue"
+      ? [{ k: "Overdue", n: c.overdue, v: { priority: "overdue" } as Partial<View>, title: "Past the due time and not reviewed yet" }]
+      : []),
     { k: "Signed 7 d", n: c.signed_7d, v: { report: "signed" }, title: "Reports signed in the last 7 days (the filter shows all signed reports)" },
   ];
   return (
     <div className="dash">
       <div className="dash-tiles">
         {tiles.map((t) => (
-          <button key={t.k} className={`dash-tile ${is(t.v) ? "on" : ""}`} title={t.title} onClick={() => onView(is(t.v) ? {} : t.v)}>
+          <button key={t.k} className={`dash-tile ${is(t.v) ? "on" : ""} ${(t.k === "Overdue" || t.k === "STAT") && t.n ? "alert" : ""}`} title={t.title} onClick={() => onView(is(t.v) ? {} : t.v)}>
             <span className="v tnum">{t.n ?? 0}</span>
             <span className="k">{t.k}</span>
           </button>
@@ -174,6 +210,7 @@ export default function Studies() {
   const [review, setReview] = useState<StudyFilters["review"]>("");
   const [assigned, setAssigned] = useState<StudyFilters["assigned"]>("");
   const [reportF, setReportF] = useState<NonNullable<StudyFilters["report"]>>("");
+  const [priorityF, setPriorityF] = useState<NonNullable<StudyFilters["priority"]>>("");
   const sort = prefs.studySort;
   const [me, setMe] = useState<Me | null>(null);
   const canReview = !!me && (me.roles.includes("user") || me.roles.includes("admin"));
@@ -202,7 +239,7 @@ export default function Studies() {
     const load = (background: boolean) => {
       setRefreshing(true);
       api
-        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF, patient }, background)
+        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF, priority: priorityF, patient }, background)
         .then((d) => {
           if (!alive) return;
           setData(d);
@@ -220,12 +257,12 @@ export default function Studies() {
       alive = false;
       clearInterval(iv);
     };
-  }, [debounced, loc, stage, review, sort, assigned, reportF, patient, reloadKey]);
+  }, [debounced, loc, stage, review, sort, assigned, reportF, priorityF, patient, reloadKey]);
 
   const selected = data?.items.find((i) => i.id === sel) ?? null;
   const counts = data?.counts ?? {};
-  const filtered = !!(debounced || stage || review || assigned || reportF || patient);
-  const view: View = { location: loc, stage, review, assigned, report: reportF };
+  const filtered = !!(debounced || stage || review || assigned || reportF || priorityF || patient);
+  const view: View = { location: loc, stage, review, assigned, report: reportF, priority: priorityF };
   const applyView = (v: Partial<View>) => {
     const f = { ...NO_FILTERS, ...v };
     setLoc(f.location);
@@ -233,11 +270,12 @@ export default function Studies() {
     setReview(f.review);
     setAssigned(f.assigned);
     setReportF(f.report);
+    setPriorityF(f.priority);
     setPatient("");
     setQ("");
     setChecked(new Set());
   };
-  const sameView = (a: View, b: View) => (Object.keys(NO_FILTERS) as (keyof View)[]).every((k) => a[k] === b[k]);
+  const sameView = (a: View, b: View) => (Object.keys(NO_FILTERS) as (keyof View)[]).every((k) => (a[k] ?? "") === (b[k] ?? ""));
   const viewIsSet = !sameView(view, NO_FILTERS);
   const saveView = (name: string) => {
     const n = name.trim().slice(0, 40);
@@ -369,6 +407,16 @@ export default function Studies() {
                 To co-sign <span className="chip-n">{counts.report_submitted ?? 0}</span>
               </button>
             ) : null}
+            {(counts.expedited || priorityF === "expedited" || priorityF === "stat" || priorityF === "urgent") ? (
+              <button className={`chip ${priorityF && priorityF !== "overdue" ? "on" : ""}`} onClick={() => setPriorityF((f) => (f && f !== "overdue" ? "" : "expedited"))} title="Marked STAT or urgent and not reviewed yet">
+                STAT and urgent <span className="chip-n">{counts.expedited ?? 0}</span>
+              </button>
+            ) : null}
+            {(counts.overdue || priorityF === "overdue") ? (
+              <button className={`chip ${priorityF === "overdue" ? "on" : ""}`} onClick={() => setPriorityF((f) => (f === "overdue" ? "" : "overdue"))} title="Past the due time and not reviewed yet">
+                Overdue <span className="chip-n late">{counts.overdue ?? 0}</span>
+              </button>
+            ) : null}
           </div>
           <div className="chips" style={{ alignItems: "center" }}>
             {(counts.in_progress || counts.complete || stage) ? (
@@ -455,6 +503,7 @@ export default function Studies() {
                 ) : (
                   <span className="tnum">{fmtDuration(s.duration_seconds)}</span>
                 )}
+                <PriorityBadge s={s} />
                 <ReviewBadge s={s} />
                 {s.videos > 0 && (
                   <span className="has-video" title={`Video recorded with this study (${s.videos} file${s.videos === 1 ? "" : "s"})`} aria-label="Has video">
@@ -592,6 +641,73 @@ export function AssignControl({ study, canReview, onChange }: { study: StudySumm
   );
 }
 
+const pad = (n: number) => String(n).padStart(2, "0");
+/** An ISO time as the value of a datetime-local input (local time, minutes). */
+const toLocalInput = (iso: string) => {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+/** How soon the study should be read: routine, urgent or STAT, and an optional due time. */
+export function PriorityControl({ study, canReview, onChange }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const p = study.priority;
+  const save = async (level: PriorityLevel, due: string | null) => {
+    setBusy(true);
+    try {
+      onChange(await api.setPriority(study.id, level, due));
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const inHours = (h: number) => new Date(Math.ceil((Date.now() + h * 3600_000) / 60000) * 60000).toISOString();
+  return (
+    <div className="review-control priority-control">
+      <span>
+        <Timer size={14} />
+        {p.level === "routine" ? "Routine" : p.level === "stat" ? <b className="late">STAT</b> : <b>Urgent</b>}
+        {p.due_at
+          ? <> · due {new Date(p.due_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}{study.review.state !== "reviewed" && <span className={p.overdue ? "late" : "faint"}> ({dueText(p.due_at)})</span>}</>
+          : <span className="faint"> · no due time</span>}
+      </span>
+      {canReview && (
+        <span className="priority-tools">
+          <span className="seg" role="group" aria-label="Priority">
+            {(["routine", "urgent", "stat"] as const).map((l) => (
+              <button key={l} disabled={busy} className={p.level === l ? "on" : ""} onClick={() => p.level !== l && save(l, p.due_at)}>
+                {l === "stat" ? "STAT" : l[0].toUpperCase() + l.slice(1)}
+              </button>
+            ))}
+          </span>
+          <select className="select sm" aria-label="Due" disabled={busy} value="" onChange={(e) => e.target.value && save(p.level, e.target.value === "none" ? null : inHours(Number(e.target.value)))}>
+            <option value="">Due…</option>
+            <option value="1">In 1 hour</option>
+            <option value="4">In 4 hours</option>
+            <option value="24">In 24 hours</option>
+            <option value="72">In 3 days</option>
+            {p.due_at && <option value="none">No due time</option>}
+          </select>
+          <input
+            type="datetime-local"
+            className="input sm"
+            aria-label="Due date and time"
+            disabled={busy}
+            value={p.due_at ? toLocalInput(p.due_at) : ""}
+            onChange={(e) => {
+              const d = e.target.value ? new Date(e.target.value) : null;
+              if (d === null) save(p.level, null);
+              else if (!Number.isNaN(d.getTime())) save(p.level, d.toISOString());
+            }}
+          />
+        </span>
+      )}
+    </div>
+  );
+}
+
 function StudyDetailPane({ study, canReview, onChange, onPatient }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void; onPatient?: (mrn: string) => void }) {
   const [prefs] = usePrefs();
   const [anns, setAnns] = useState<Annotation[] | null>(null);
@@ -644,6 +760,7 @@ function StudyDetailPane({ study, canReview, onChange, onPatient }: { study: Stu
 
       {study.status === "ok" && <ReviewControl study={study} canReview={canReview} onChange={onChange} />}
       {study.status === "ok" && <AssignControl study={study} canReview={canReview} onChange={onChange} />}
+      {study.status === "ok" && <PriorityControl study={study} canReview={canReview} onChange={onChange} />}
 
       {study.status === "error" && (
         <div className="error-banner">This study's files could not be read. An administrator can see the reason on the Admin page.</div>

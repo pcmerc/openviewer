@@ -5,7 +5,7 @@ import { categoryColor, maskName } from "../components/ui";
 import { usePrefs } from "../prefs";
 import { navigate } from "../router";
 import { fmtHMS } from "../time";
-import { ReviewBadge } from "./Studies";
+import { PriorityBadge, ReviewBadge } from "./Studies";
 
 const PAGE = 20;
 const SCOPES: { id: SearchScope; label: string; title: string }[] = [
@@ -160,6 +160,7 @@ export default function Search({ me }: { me: Me }) {
                 <span>{s.test_date}{s.test_time && ` ${s.test_time}`}</span>
                 <span>{s.location.name}</span>
               </span>
+              <PriorityBadge s={s} />
               <ReviewBadge s={s} />
             </button>
             {hits.map((h, i) => (

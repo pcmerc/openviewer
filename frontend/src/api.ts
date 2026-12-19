@@ -79,7 +79,58 @@ export interface StudySummary {
   review: { state: ReviewState; by: string | null; at: string | null };
   assigned: { id: string; name: string; by: string | null; at: string | null } | null;
   report: ReportState | null; // interpretation report state
+  priority: StudyPriority;
   videos: number; // video files recorded with the study that a browser can play
+}
+
+/** The stretches of a recording that have been on screen: [start, end] in seconds. */
+export interface DailyNote {
+  text: string;
+  status: "draft" | "signed";
+  rev: number;
+  updated_by: string | null;
+  updated_at: string | null;
+  signed_by: string | null;
+  signed_by_me: boolean;
+  signed_at: string | null;
+  integrity: "ok" | "mismatch" | null;
+}
+/** One day of a long recording, with the reader's note for it. */
+export interface DailyDay {
+  index: number;
+  start: number; // seconds from the start of the recording
+  end: number;
+  start_at: string | null; // the recording's own clock, no time zone
+  date: string | null;
+  seizures: { events: number; seconds: number };
+  comments: number;
+  note: DailyNote | null;
+  can: { write: boolean; sign: boolean; reopen: boolean };
+}
+export interface DailyReports {
+  days: DailyDay[];
+  boundary_hour: number;
+  frozen: boolean; // the final report is signed
+  can_edit: boolean;
+  trainee: boolean;
+}
+
+export interface Coverage {
+  duration: number;
+  mine: { spans: [number, number][]; seconds: number; fraction: number };
+  everyone: { spans: [number, number][]; fraction: number };
+  readers: { name: string; me: boolean; fraction: number; at: string | null }[];
+}
+
+export type PriorityLevel = "routine" | "urgent" | "stat";
+
+/** How soon a study should be read. "overdue": past its due time and not reviewed yet. */
+export interface StudyPriority {
+  level: PriorityLevel;
+  due_at: string | null;
+  overdue: boolean;
+  by: string | null;
+  at: string | null;
 }
 
 /** "submitted": a trainee sent the report to an attending for co-signature. */
@@ -113,15 +164,16 @@ export interface StudyFilters {
   location: string;
   stage: "" | "in_progress" | "complete";
   review: "" | "needs_review" | "in_review" | "reviewed";
-  sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration";
+  sort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration" | "priority";
   assigned: "" | "me" | "unassigned";
   report?: "" | "none" | ReportState;
+  priority?: "" | "stat" | "urgent" | "expedited" | "overdue"; // expedited: STAT or urgent, still to read
   patient?: string; // exact MRN: one patient's studies
 }
 
 export interface AppNotification {
   id: string;
-  kind: "assigned" | "mention" | "signed" | "cosign" | "returned";
+  kind: "assigned" | "mention" | "signed" | "cosign" | "returned" | "stat";
   at: string;
   read: boolean;
   actor: string;
@@ -146,6 +198,7 @@ export interface Dashboard {
   counts: Partial<{
     my_queue: number; unassigned: number; my_drafts: number; awaiting_signature: number; in_review: number; signed_7d: number;
     awaiting_cosign: number; cosign_for_me: number; my_submitted: number; returned_to_me: number;
+    stat: number; overdue: number;
   }>;
   trainee: boolean;
   turnaround_hours: number | null; // median, arrival to signed report, last 30 days
@@ -164,6 +217,9 @@ export interface StudyCounts {
   unassigned: number;
   report_draft: number;
   report_submitted: number;
+  expedited: number;
+  stat: number;
+  overdue: number;
 }
 
 export interface StudyDetail extends StudySummary {
@@ -274,6 +330,20 @@ export interface ReportTemplate {
   id?: string;
   name: string;
   sections: ReportSections;
+}
+
+export interface ReportPhrase {
+  code: string; // typed as .code in a report
+  title: string;
+  section: keyof ReportSections | ""; // "" offers it in every section
+  text: string;
+}
+
+export interface ReportPhrases {
+  shared: ReportPhrase[]; // managed by administrators
+  mine: ReportPhrase[];
+  max: number;
+  max_chars: number;
 }
 
 export interface ReportTemplates {
@@ -462,7 +532,7 @@ export function onMfaRequired(fn: Listener) {
 
 async function request<T>(
   method: string, url: string, body?: unknown,
-  opts: { background?: boolean; signal?: AbortSignal; headers?: Record<string, string> } = {},
+  opts: { background?: boolean; signal?: AbortSignal; headers?: Record<string, string>; keepalive?: boolean } = {},
 ): Promise<T> {
   const raw = body instanceof Blob; // a file, sent as it is
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
@@ -476,6 +546,7 @@ async function request<T>(
     credentials: "same-origin",
     cache: "no-store",
     signal: opts.signal,
+    keepalive: opts.keepalive, // lets a small request finish while the page is closing
   });
   if (res.status === 401) {
     unauthorizedListeners.forEach((fn) => fn());
@@ -554,6 +625,12 @@ export const api = {
       undefined,
       { background },
     ),
+  coverage: (id: string) => request<Coverage>("GET", `/api/studies/${encodeURIComponent(id)}/coverage`, undefined, { background: true }),
+  addCoverage: (id: string, spans: [number, number][], keepalive = false) =>
+    request<Coverage>("POST", `/api/studies/${encodeURIComponent(id)}/coverage`, { spans }, { background: true, keepalive }),
+  resetCoverage: (id: string) => request<Coverage>("DELETE", `/api/studies/${encodeURIComponent(id)}/coverage`),
+  setPriority: (id: string, level: PriorityLevel, due_at: string | null) =>
+    request<StudySummary>("PUT", `/api/studies/${encodeURIComponent(id)}/priority`, { level, due_at }),
   report: (id: string) => request<StudyReport>("GET", `/api/studies/${encodeURIComponent(id)}/report`),
   /** URL of an EDF+ export; a plain link, so the browser streams the download. */
   exportUrl: (id: string, o: { start: number; duration: number; anonymize: boolean; comments: boolean }) =>
@@ -596,6 +673,17 @@ export const api = {
   reportTemplates: () => request<ReportTemplates>("GET", "/api/report-templates"),
   saveReportTemplates: (items: ReportTemplate[]) =>
     request<ReportTemplates>("PUT", "/api/admin/report-templates", { items: items.map(({ name, sections }) => ({ name, sections })) }),
+  daily: (id: string, background = false) =>
+    request<DailyReports>("GET", `/api/studies/${encodeURIComponent(id)}/daily`, undefined, { background }),
+  saveDaily: (id: string, day: number, text: string, base_rev: number | null) =>
+    request<DailyReports>("PUT", `/api/studies/${encodeURIComponent(id)}/daily/${day}`, { text, base_rev }),
+  signDaily: (id: string, day: number, rev: number) =>
+    request<DailyReports>("POST", `/api/studies/${encodeURIComponent(id)}/daily/${day}/sign`, { rev }),
+  reopenDaily: (id: string, day: number, rev: number) =>
+    request<DailyReports>("POST", `/api/studies/${encodeURIComponent(id)}/daily/${day}/reopen`, { rev }),
+  reportPhrases: () => request<ReportPhrases>("GET", "/api/report-phrases"),
+  saveMyPhrases: (items: ReportPhrase[]) => request<ReportPhrases>("PUT", "/api/report-phrases", { items }),
+  saveSharedPhrases: (items: ReportPhrase[]) => request<ReportPhrases>("PUT", "/api/admin/report-phrases", { items }),
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) =>

@@ -81,6 +81,10 @@ class Settings(BaseSettings):
         max_length=600,
     )
 
+    # Long recordings are split into days for daily reports. A day starts at this
+    # hour of the recording's clock (0 = midnight; an EMU that reports 7 am to 7 am uses 7).
+    daily_report_hour: int = Field(0, ge=0, le=23)
+
     # ---- Sessions (HIPAA automatic logoff) ----
     session_idle_timeout_minutes: int = 15
     session_absolute_timeout_hours: int = 12

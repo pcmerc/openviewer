@@ -1,6 +1,7 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, type AdminStatus, type AdminUser, type AuditEvent, type MfaPolicy, type MfaPolicyInfo, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
+import { PhraseEditor } from "../components/Phrases";
 import { categoryColor, useToast } from "../components/ui";
 import { relTime } from "../time";
 
@@ -446,6 +447,7 @@ function Templates() {
   };
   const t = items[open];
   return (
+    <>
     <div className="card tpl-editor">
       <div>
         <b>Interpretation report templates</b>
@@ -498,6 +500,17 @@ function Templates() {
       </div>
       {(problem || err) && <div className="error-banner">{problem || err}</div>}
     </div>
+    <div className="card tpl-editor">
+      <div>
+        <b>Shared report phrases</b>
+        <div className="faint" style={{ fontSize: 13 }}>
+          Text every reader can insert into a report: from a section's phrase menu, or by typing a full stop and the code, then Space.
+          Readers also keep phrases of their own, which win over a shared phrase with the same code.
+        </div>
+      </div>
+      <PhraseEditor scope="shared" sections={data.sections} />
+    </div>
+    </>
   );
 }
 

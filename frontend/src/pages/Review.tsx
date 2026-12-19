@@ -24,6 +24,8 @@ import { Ctl, initials, maskName, PROTOCOL, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
 import { HFFS, LFFS, PAGE_INTERVALS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
+import { CoverageButton, nextUnread, unreadGaps, useCoverage } from "../components/Coverage";
+import { PriorityBadge } from "./Studies";
 import { fmtTime, parseTimeInput } from "../time";
 
 const NARROW_PX = 900; // matches the stylesheet: below this the side panel is a drawer
@@ -233,6 +235,17 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
     get(k + 2);
     if (k > 0) get(k - 1);
   }, [t, tb, get, version]);
+
+  // ----- review coverage: the pages that have been on this reader's screen
+  const pageK = Math.floor(t / tb + 1e-6);
+  const pageReady = !!study && !!get(pageK) && (Math.abs(t - pageK * tb) < 1e-6 || !!get(pageK + 1) || (pageK + 1) * tb >= duration);
+  const coverage = useCoverage(id, { t, len: tb, duration, playing, ready: pageReady, enabled: prefs.trackCoverage && !!study });
+  const unread = useMemo(() => unreadGaps(coverage.mine, duration), [coverage.mine, duration]);
+  const goUnread = () => {
+    const at = nextUnread(coverage.mine, duration, viewRef.current.t, tb);
+    if (at === null) toast("Every part of this recording has been on your screen.");
+    else seek(at);
+  };
 
   // ----- playback (rAF updates the canvas directly; React state at ~8 Hz)
   const view: EegView = {
@@ -457,6 +470,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
       else if (e.key === "Escape" && showProtocol) setShowProtocol(false);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") setFocus((x) => !x);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "e") setShowEvents(true);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "u" && prefs.trackCoverage) goUnread();
       else if (e.key === "Escape" && focus) setFocus(false);
       else if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
       else if (e.key === "ArrowLeft" || e.key === "PageUp") seek(cur - (e.shiftKey ? 1 : tb));
@@ -482,7 +496,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -529,7 +543,14 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         >
           {prefs.showPatientNames ? <Eye size={15} /> : <EyeOff size={15} />}
         </button>
+        <span className="review-priority"><PriorityBadge s={study} /></span>
         <div className="spacer" />
+        {prefs.trackCoverage && (
+          <CoverageButton
+            fraction={coverage.fraction} seconds={coverage.seconds} duration={duration} readers={coverage.readers} left={unread.length}
+            onNext={goUnread} onReset={() => coverage.reset().catch((e) => toast((e as Error).message, "warn"))}
+          />
+        )}
         <select
           className={`select sm review-select ${study.review.state}`}
           aria-label="Review state"
@@ -1008,7 +1029,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
               />
             )}
           </div>
-          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} protocol={protocol} />
+          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} protocol={protocol} read={prefs.trackCoverage ? coverage.mine : null} />
         </div>
         {showSide && sideTab === "candidates" && (
           <DetectionsPanel
@@ -1033,6 +1054,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
             onSaved={() => setReportTick((n) => n + 1)}
             priorBeside={prior?.study.id ?? null}
             onPriorBeside={openPrior}
+            onSeek={(x) => seek(x)}
           />
         )}
         {showSide && sideTab === "comments" && (

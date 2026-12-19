@@ -11,7 +11,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
@@ -95,6 +95,21 @@ def _recorded_key(s: Study) -> datetime:
     return d.replace(tzinfo=timezone.utc)
 
 
+PRIORITY_RANK = {"stat": 0, "urgent": 1, "": 2}
+
+
+def is_overdue(s: Study, now: datetime | None = None) -> bool:
+    """Past its due time and still not reviewed."""
+    return bool(s.due_at) and s.status == "ok" and s.review_state != "reviewed" and aware(s.due_at) < (now or datetime.now(timezone.utc))
+
+
+def _priority_key(s: Study) -> tuple:
+    """Studies still to read first: STAT, then urgent, then by due time (none last)."""
+    open_ = s.status == "ok" and s.review_state != "reviewed"
+    far = datetime.max.replace(tzinfo=timezone.utc)
+    return (0 if open_ else 1, PRIORITY_RANK.get(s.priority or "", 2) if open_ else 2, aware(s.due_at) if s.due_at and open_ else far)
+
+
 def study_summary(s: Study, loc: Location) -> dict:
     return {
         "id": s.id,
@@ -122,6 +137,13 @@ def study_summary(s: Study, loc: Location) -> dict:
             "at": s.assigned_at.isoformat() if s.assigned_at else None,
         } if s.assigned_sub else None,
         "report": s.report_state or None,  # None | draft | submitted | signed
+        "priority": {
+            "level": s.priority or "routine",
+            "due_at": aware(s.due_at).isoformat() if s.due_at else None,
+            "overdue": is_overdue(s),
+            "by": s.priority_by_name or None,
+            "at": aware(s.priority_at).isoformat() if s.priority_at else None,
+        },
         "videos": (s.video_count or 0) if get_settings().video_enabled else 0,  # video files a browser can play
     }
 
@@ -133,7 +155,8 @@ def list_studies(
     location: str = Query("", max_length=64),
     stage: Literal["", "in_progress", "complete"] = "",
     review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
-    sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration"] = "recent",
+    sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration", "priority"] = "recent",
+    priority: Literal["", "stat", "urgent", "expedited", "overdue"] = "",
     assigned: Literal["", "me", "unassigned"] = "",
     report: Literal["", "none", "draft", "submitted", "signed"] = "",
     patient: str = Query("", max_length=100),  # exact MRN: one patient's studies
@@ -163,6 +186,7 @@ def list_studies(
     rows = list(db.scalars(stmt.order_by(Study.updated_at.desc())).all())
     stages = {s.id: study_stage(s.rel_path) for s in rows}
     needs = lambda s: s.status == "ok" and s.review_state != "reviewed"  # noqa: E731
+    now = datetime.now(timezone.utc)
     # Counts for the filter chips, before the stage and review filters.
     counts = {
         "in_progress": sum(1 for s in rows if stages[s.id] == "in_progress"),
@@ -175,7 +199,17 @@ def list_studies(
         "unassigned": sum(1 for s in rows if not s.assigned_sub and needs(s)),
         "report_draft": sum(1 for s in rows if s.report_state == "draft"),
         "report_submitted": sum(1 for s in rows if s.report_state == "submitted"),
+        # Still to read and marked STAT or urgent; and past the due time.
+        "expedited": sum(1 for s in rows if needs(s) and s.priority in ("stat", "urgent")),
+        "stat": sum(1 for s in rows if needs(s) and s.priority == "stat"),
+        "overdue": sum(1 for s in rows if is_overdue(s, now)),
     }
+    if priority == "overdue":
+        rows = [s for s in rows if is_overdue(s, now)]
+    elif priority == "expedited":
+        rows = [s for s in rows if needs(s) and s.priority in ("stat", "urgent")]
+    elif priority:
+        rows = [s for s in rows if needs(s) and s.priority == priority]
     if assigned == "me":
         rows = [s for s in rows if s.assigned_sub == p.sub]
     elif assigned == "unassigned":
@@ -196,6 +230,11 @@ def list_studies(
         rows.sort(key=lambda s: (s.patient_name or "\uffff").lower())
     elif sort == "duration":
         rows.sort(key=lambda s: s.duration_seconds, reverse=True)
+    elif sort == "priority":
+        rows.sort(key=_priority_key)
+    else:
+        # Most recent first, but a STAT study that is still to be read is never below the fold.
+        rows.sort(key=lambda s: 0 if needs(s) and s.priority == "stat" else 1)
     audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
     page = rows[offset: offset + limit]
     return {
@@ -226,6 +265,41 @@ def set_review(
     db.commit()
     audit.record(p.sub, "study.review", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"before": before, "after": body.state})
+    return study_summary(study, loc)
+
+
+class PriorityIn(BaseModel):
+    level: Literal["routine", "urgent", "stat"]
+    due_at: datetime | None = None  # when it should be read by; null for no due time
+
+    @field_validator("due_at")
+    @classmethod
+    def _due(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
+        v = aware(v).astimezone(timezone.utc).replace(microsecond=0)
+        if abs(v - datetime.now(timezone.utc)) > timedelta(days=366):
+            raise ValueError("the due time is more than a year away")
+        return v
+
+
+@router.put("/studies/{study_id}/priority")
+def set_priority(
+    study_id: str, body: PriorityIn, request: Request,
+    p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
+):
+    """Mark a study routine, urgent or STAT, with an optional due time."""
+    study, loc = load_study(db, request, p, study_id)
+    level = "" if body.level == "routine" else body.level
+    before = {"level": study.priority or "routine", "due_at": aware(study.due_at).isoformat() if study.due_at else None}
+    # The assigned reader hears about a study that becomes STAT.
+    if level == "stat" and study.priority != "stat" and study.assigned_sub:
+        notify(db, [study.assigned_sub], "stat", study.id, actor_sub=p.sub, actor_name=p.display)
+    study.priority, study.due_at = level, body.due_at
+    study.priority_by_name, study.priority_at = p.display, datetime.now(timezone.utc)
+    db.commit()
+    audit.record(p.sub, "study.priority", actor_name=p.display, study_id=study.id, ip=p.ip,
+                 detail={"before": before, "after": {"level": body.level, "due_at": body.due_at.isoformat() if body.due_at else None}})
     return study_summary(study, loc)
 
 
@@ -544,6 +618,12 @@ def seizure_burden(study_id: str, request: Request, p: Principal = Depends(curre
     have a length, and confirmed seizure candidates; overlaps count once.
     """
     study, _ = load_study(db, request, p, study_id)
+    marks, sources = seizure_marks(db, study)
+    return {**burden.summarize(marks, study.duration_seconds), "sources": sources}
+
+
+def seizure_marks(db: Session, study: Study) -> tuple[list[tuple[float, float]], dict[str, int]]:
+    """The stretches readers marked as seizure, and how many came from each source."""
     marks: list[tuple[float, float]] = []
     sources = {"log": 0, "comments": 0, "candidates": 0}
     rep = db.get(InterpretationReport, study.id)
@@ -562,7 +642,7 @@ def seizure_burden(study_id: str, request: Request, p: Principal = Depends(curre
     )):
         marks.append((d.onset, d.onset + d.duration))
         sources["candidates"] += 1
-    return {**burden.summarize(marks, study.duration_seconds), "sources": sources}
+    return marks, sources
 
 
 @router.get("/studies/{study_id}/protocol")

@@ -16,20 +16,23 @@ Many clinicians can review and comment on the same study at the same time.
 | Area | What it does |
 | --- | --- |
 | Study discovery | Polls configured SMB / NFS / EFS mounts for new and changed studies; detects recordings that are still growing ("Live"). |
-| Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. Assign studies to a reader (only readers who can see the study's location are offered) and work from **My queue**; assignments are audited. |
+| Study list | Search, filter by location, stage (from `inprogress` / `complete` folders) and review state, sort by update, recording date, name or length. Shared review state per study (not reviewed → in review → reviewed, with who and when), set from the list or while reviewing; changes are audited. Assign studies to a reader (only readers who can see the study's location are offered) and work from **My queue**; assignments are audited. Mark a study **Urgent** or **STAT** and give it a due time from its row: unread STAT studies go to the top of the list, the assigned reader is notified, a badge shows the time left or how long it is overdue, and **STAT and urgent** and **Overdue** filters, an overview count and a **Priority and due time** sort find them. Priority changes are audited. |
 | Overview and patient view | An overview above the list counts your queue, unassigned studies, your draft reports, reports to sign, trainee reports waiting for co-signature and reports signed in the last 7 days; click a tile to filter the list. It also shows the median time from a study's arrival to its signed report (last 30 days), the longest-waiting study and each reader's open and signed work. Counts cover only locations you can access. **N EEGs** on a study opens every EEG for that patient (by MRN) that you can see. Save a set of filters under a name (search text is never saved). Tick several studies to assign them to a reader or unassign them at once; each change is audited. |
-| Notifications | The bell in the top bar counts unread notices: a study assigned to you, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), a report sent to you to co-sign or returned to you, and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
+| Notifications | The bell in the top bar counts unread notices: a study assigned to you, a study of yours marked STAT, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), a report sent to you to co-sign or returned to you, and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
 | Review | Canvas waveform display, playback (smooth scrolling 0.5–8×, or auto-paging: a new page every 1–10 s, waiting for data), timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts (press **?** for the full list). Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment, of all comments or one category (e.g. only seizures). Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view to compare a pinned page with the current one. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, a left-right asymmetry index, suppression ratio, an optional rhythmicity spectrogram (how far each frequency stands above the background, which makes seizures and periodic patterns stand out), and a seizure-burden row once seizures are marked: the share of each stretch marked as seizure, with the total and the worst hour. Seizure burden counts what readers marked (the report's seizure log, comments in a seizure category that have a length, and confirmed candidates), with overlaps counted once; it detects nothing. Choose which rows to show (kept in the browser), hover for the value at a time, click to jump. |
 | Activation and sleep | **Activation** in the toolbar (**M**) opens a panel that marks hyperventilation start and end (**H**), photic stimulation with its flash rate, eyes open and closed (**O**, **Shift + O**) and sleep stages (Awake, N1, N2, N3, REM: **W**, **1**, **2**, **3**, **R**). The keys work only while the panel is open, so a stray key never writes a comment. The marks are ordinary comments in reserved categories, so they are written to the `.lay`, searched and exported like any other comment. The timeline shows the procedures as bands and the stages as a hypnogram, and the usual technologist wording in file comments ("HV start", "Photic 10 Hz", "Eyes closed", "Stage N2") is recognised too. **Activation and sleep** in the Report panel writes what was done and for how long into Findings; what it showed is left to the reader. |
 | Event review | The grid button in the review header (**E**) shows every comment and every open spike or seizure candidate as a small clip of EEG, in the montage, filters and scale you are reading with, with the event marked. Filter by comments or candidates and by category, and choose 5, 10 or 20 second clips. Arrow keys move between clips and **Enter** opens one in the recording. From a clip you can confirm (**Y**) or dismiss (**X**) a candidate, and change the category of a comment you may edit or delete it; the usual rules apply, so other readers' comments stay read-only. Clips load a few at a time as they scroll into view. |
+| Review coverage | OpenViewer keeps track of which stretches of a recording have been on each reader's screen (a page counts once it has been shown for a moment, or played through). The timeline shows what you have read, the eye button in the header shows the share and what other readers have covered, and **U** goes to the next stretch you have not seen. **Start over** clears your own record. It can be turned off in Settings; it records what was displayed, not what was looked at. |
 | Earlier EEGs | The Report panel lists the patient's earlier EEGs: studies with the same MRN, recorded before this one, in locations you can access. In another location the patient's name has to match as well, because two sites can use one number for different people. Pick one to read its signed report (unsigned reports are not shown), see what changed in the standardized findings since then, open it in a new tab, or put the two recordings **side by side** with the same montage, filters and scale. Reading an earlier report is audited against that study. |
 | Tablets and touch | On a touch screen, swipe to turn the page, pinch sideways for seconds per page and up-down for sensitivity, tap to place the comment time and tap-and-hold to write a comment there. Controls grow to finger size, the side panel becomes a drawer on a narrow screen, and the toolbars take fewer rows. **Focus view** (**F**) hides the header and toolbars on any device. Caliper measurement still needs a mouse or trackpad. |
 | Analysis | Power spectrum of the page or a measured stretch (left and right hemisphere means, any single channel, band power table). Scalp maps of band power or voltage at a moment, on the average reference. Spike and seizure **candidates**: an on-demand search of the whole study marks possible events on the trace for a reader to confirm (which adds a comment) or dismiss; reviewed candidates survive a new search. This is an automated screening aid, not validated for diagnosis. Searches and reviews are audited. |
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
 | Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
+| Report phrases | Text you write often, kept as phrases with a short code. In a report section, type `.code` and **Space** or **Tab**, or pick from the quote button's list (searchable; phrases can be limited to one section). `[ ]` marks a blank to fill in: the first is selected when the phrase goes in and **F2** moves to the next. Everyone keeps their own phrases (Settings, or **Manage phrases** in the list) and admins keep a shared set for the site; your own phrase wins when the codes match. |
+| Daily reports | A recording that runs past a day (long-term monitoring, ICU) gets a **Daily reports** section in the Report panel: one note per day, cut at midnight on the recording's clock (or at `OV_DAILY_REPORT_HOUR`). Each day shows its date, length and the seizures marked in it, jumps to its start, takes report phrases and can add the day's seizure count. The note is a shared draft, saved as you type, with a warning if a colleague changed it first. An attending signs each day, which locks it (trainees write but do not sign); the signer or an admin can reopen it. **Daily notes** in Findings pulls the days into the final report, and signing the final report freezes them. |
 | Attached documents | Upload reports from other systems (or referral letters, scans) to a study: PDF, Word (.docx), PNG, JPEG or plain text, up to `OV_MAX_DOCUMENT_MB` (default 25). They sit at the top of the study's Report panel; drag files onto it or choose Upload. Anyone who can open the study can download them; clinicians and admins can upload. Only the uploader or an admin can delete one. The type is checked from the file's content and downloads are always attachments. Files are stored in the database (encrypted at rest with it), never in the watched folders, and follow the study if it moves to another folder. Uploads, downloads and deletions are audited without file names. |
 | Video | Video recorded with a study plays in a window over the EEG, in step with it: click the EEG to see that moment, press Space to play both (at 0.5–8×, or sweeping across each page when auto-paging), **V** to show or hide it. A line on the EEG marks the moment on screen, and the timeline shows which stretches have video. MP4 and WebM files found beside the study are streamed as they are; a reader can correct the alignment, for one file or the whole study, and the correction is shared. See [Video](#video). |
 | Structured findings and seizure log | In the Report panel, **Standardized findings (ACNS)** records the background (symmetry, posterior dominant rhythm, predominant frequency, continuity, voltage, reactivity, variability, anterior-posterior gradient, sleep transients, sporadic epileptiform discharges) and rhythmic and periodic patterns (e.g. LPD+F, GRDA, SI-BIPD with location, frequency, prevalence, duration, evolution and sharpness) from pick-lists in standardized critical care EEG terminology. The **seizure log** lists each seizure (ESz, ECSz, ESE, ECSE, BIRDs or ictal-interictal continuum) with start, end, onset and clinical signs; **From comments** fills it from the study's seizure comments. **Write into Findings** turns it all into sentences. The structured findings are part of the signed content and its SHA-256. |
@@ -39,7 +42,7 @@ Many clinicians can review and comment on the same study at the same time.
 | Reports and export | Printable study report (patient and recording details, review state, the interpretation with signature and addenda, and optionally all comments) from the study list or the review screen; print to paper or PDF. EDF+ export of the current page, a time range or the whole study (up to `OV_MAX_EXPORT_SECONDS`, default 2 hours), anonymized by default, with comments as EDF+ annotations. Both are audited. |
 | Collaboration | Live comment sync (~4 s), “also viewing” presence, conflict detection on edits, write-back safe under concurrent writers. |
 | Security | Cognito OIDC (code + PKCE) or custom JWT, multi-factor authentication (off, optional, required for admins, or required for everyone), server-side sessions, 15-min idle logoff, CSRF protection, location-based access control, append-only audit log, strict CSP. |
-| Roles | `admin` (audit log, system status, rescan, comment categories, report templates), `user` (review, comment, write and sign reports), `trainee` (a `user` whose reports need an attending's co-signature), `dev` (API access to system status only, no Admin page). |
+| Roles | `admin` (audit log, system status, rescan, comment categories, report templates, shared report phrases), `user` (review, comment, write and sign reports), `trainee` (a `user` whose reports need an attending's co-signature), `dev` (API access to system status only, no Admin page). |
 
 ## Architecture
 
@@ -73,6 +76,8 @@ backend/app/
   layfile.py      .lay parsing and comment-section editing
   eeg.py          montages, filters, decimation, trends
   burden.py       seizure burden from what readers marked
+  coverage.py     review coverage: merging the stretches a reader has seen
+  daily.py        daily reports: cutting a long recording into days
   protocol.py     activation procedures and sleep stages from comments
   compare.py      what changed between two reports' standardized findings
   analysis.py     spectra and scalp maps
@@ -86,13 +91,15 @@ backend/app/
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log
-  api/            HTTP routes (auth, studies/comments, detections, reports, documents, videos, search, compare, admin)
+  api/            HTTP routes (auth, studies/comments, detections, reports, phrases, daily, coverage,
+                  documents, videos, search, compare, admin)
 frontend/src/
   pages/          Studies, Review, Search, Settings, Admin, Login
   components/     EegCanvas, TrendsPanel, Timeline, CommentsPanel,
                   AnalysisDialog, DetectionsPanel, ReportPanel, Documents,
                   StructuredFindings, Notifications, VideoPanel,
-                  ProtocolPanel, PriorStudies, EventReview
+                  ProtocolPanel, PriorStudies, EventReview, Phrases,
+                  Coverage, DailyReports
 ```
 
 ## Authentication
@@ -338,12 +345,17 @@ a person out of the trainee group takes effect the next time they sign in.
 
 * Audit log of sign-ins, study opens, data/trend access (coalesced to one
   row per user and study every 5 min), report views, EDF exports (range and
-  whether they were anonymized), snapshots, assignments, spectrum and map
+  whether they were anonymized), snapshots, assignments, priority and due
+  time changes, spectrum and map
   views, candidate searches and reviews, interpretation report views
   (including an earlier report read for comparison, recorded against that
   study), edits,
   submissions for co-signature, recalls, returns (never the note),
   signatures, addenda and PDF downloads (which sections changed, never the text),
+  daily note views, edits, signatures and reopening (which day and how long
+  the note is, never the text),
+  report phrase changes (how many, and the codes of shared ones, never the
+  text), a reader clearing their review coverage,
   searches across studies (how many words and how many studies matched, never
   the words),
   video viewing and alignment (never the file name),
@@ -364,7 +376,8 @@ a person out of the trainee group takes effect the next time they sign in.
   birth date and recording date are replaced as EDF+ prescribes. Comment
   text is exported as written. Download file names carry only a study id.
 * No PHI in application logs: query strings and file paths are never logged,
-  and errors carry no file content.
+  and errors carry no file content. A request that fails validation is
+  answered with what was wrong, never with what was sent.
 * `Cache-Control: no-store` on all API responses, a strict CSP
   (`script-src 'self'`, no inline scripts), `frame-ancestors 'none'` and HSTS.
 * Optional patient-name masking (initials) in the UI.
@@ -548,6 +561,12 @@ order, depend on getting sample files to validate against:
 * Earlier EEGs are matched by MRN (and by name across locations). Studies
   recorded without an MRN are not matched.
 * On touch screens, caliper measurement needs a mouse or trackpad.
+* Daily notes are not in the report PDF, the printable report or the search
+  across studies; use **Daily notes** in Findings to carry them into the
+  final report. A recording file has no time zone, so days are cut on its own
+  clock, and a recording with no start time is cut into 24-hour blocks.
+* Review coverage shows what was on screen, not that it was read. It is kept
+  per reader on the server and is not part of the signed report.
 * EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
   displayed yet.
 * Video in formats browsers can't play (AVI, ASF, WMV, MPEG) is not converted;

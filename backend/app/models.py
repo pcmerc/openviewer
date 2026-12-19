@@ -73,6 +73,12 @@ class Study(Base):
     assigned_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # How soon the study should be read: "" (routine) | urgent | stat, with an optional due time.
+    priority: Mapped[str] = mapped_column(String(8), default="", server_default="", index=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    priority_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    priority_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # State of the interpretation report, kept here for the study list: "" (none) | draft | signed.
     report_state: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
@@ -212,6 +218,26 @@ class ReportTemplate(Base):
     sections: Mapped[dict] = mapped_column(JSON, default=dict)  # section key -> text
 
 
+class ReportPhrase(Base):
+    """A reusable piece of report text, inserted by its short code or from a menu.
+
+    ``owner_sub`` is the person a phrase belongs to; "" marks the shared set
+    administrators manage. ``section`` limits a phrase to one report section
+    ("" offers it in every section).
+    """
+
+    __tablename__ = "report_phrases"
+    __table_args__ = (UniqueConstraint("owner_sub", "code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    owner_sub: Mapped[str] = mapped_column(String(200), default="", index=True)
+    code: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(80), default="")
+    section: Mapped[str] = mapped_column(String(16), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class InterpretationReport(Base):
     """The reader's interpretation of a study (one per study).
 
@@ -251,6 +277,34 @@ class InterpretationReport(Base):
     # Lower-cased text of the sections and standardized findings, for search across
     # studies. NULL until it is first written (older rows are filled in at startup).
     search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class DailyReport(Base):
+    """A reader's note on one day of a long recording (see daily.py for how days are cut).
+
+    A draft is shared like the report's draft and saved against a revision.
+    Signing locks it; the signer or an administrator can reopen it until the
+    final report is signed. ``start_s`` and ``end_s`` are the stretch of the
+    recording the day covered when the note was last saved.
+    """
+
+    __tablename__ = "daily_reports"
+    __table_args__ = (UniqueConstraint("study_id", "day"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
+    day: Mapped[int] = mapped_column(Integer)  # 0 is the day the recording started
+    start_s: Mapped[float] = mapped_column(Float, default=0.0)
+    end_s: Mapped[float] = mapped_column(Float, default=0.0)
+    text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | signed
+    rev: Mapped[int] = mapped_column(Integer, default=1)
+    updated_by_name: Mapped[str] = mapped_column(String(200), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    signed_by_sub: Mapped[str] = mapped_column(String(200), default="")
+    signed_by_name: Mapped[str] = mapped_column(String(200), default="")
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    signed_hash: Mapped[str] = mapped_column(String(64), default="")
 
 
 class StudyDocument(Base):
@@ -360,7 +414,7 @@ class Notification(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     user_sub: Mapped[str] = mapped_column(String(200), index=True)
-    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed | cosign | returned
+    kind: Mapped[str] = mapped_column(String(16))  # assigned | mention | signed | cosign | returned | stat
     study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), index=True)
     annotation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     actor_name: Mapped[str] = mapped_column(String(200), default="")
@@ -393,6 +447,23 @@ class StudyPresence(Base):
     sub: Mapped[str] = mapped_column(String(200), primary_key=True)
     name: Mapped[str] = mapped_column(String(200), default="")
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class StudyCoverage(Base):
+    """The stretches of a recording one reader has had on screen.
+
+    ``spans`` is a sorted list of [start, end] in seconds with no overlaps.
+    It says what was displayed, not that it was looked at.
+    """
+
+    __tablename__ = "study_coverage"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("studies.id", ondelete="CASCADE"), primary_key=True)
+    sub: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    spans: Mapped[list] = mapped_column(JSON, default=list)
+    seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class LoginRequest(Base):
