@@ -168,3 +168,48 @@ def test_single_day_study(client):
     sid = client.get("/api/studies").json()["items"][0]["id"]
     got = client.get(f"/api/studies/{sid}/daily").json()
     assert len(got["days"]) == 1 and got["days"][0]["start"] == 0
+
+
+def test_daily_notes_in_report_pdf_and_search(client, study_root):
+    from .test_structured_reports import _pdf_text
+
+    overnight(study_root)
+    h = {"X-CSRF-Token": dev_login(client, "alice")}
+    scan(client)
+    sid = study_id(client)
+    url = f"/api/studies/{sid}/daily"
+    # Nothing written yet: the printed report has no daily notes and the search finds none.
+    assert client.get(f"/api/studies/{sid}/report").json()["daily"] == []
+    find = lambda q, **kw: client.post("/api/search", headers=h, json={"q": q, **kw}).json()  # noqa: E731
+    assert find("zebrafish")["total"] == 0
+
+    assert client.put(url + "/0", headers=h, json={"text": "Quiet night. No zebrafish events.", "base_rev": None}).status_code == 200
+    assert client.put(url + "/1", headers=h, json={"text": "Frequent left temporal sharp waves.", "base_rev": None}).status_code == 200
+    assert client.post(url + "/1/sign", headers=h, json={"rev": 1}).status_code == 200
+
+    # The printable report lists the days that have a note, with who signed.
+    got = client.get(f"/api/studies/{sid}/report").json()["daily"]
+    assert [(d["index"], d["date"], d["status"], d["signed_by"]) for d in got] == [(0, "2026-12-15", "draft", None), (1, "2026-12-16", "signed", "alice")]
+    assert got[1]["text"].startswith("Frequent") and got[1]["integrity"] == "ok" and "signed_by_me" not in got[1]
+
+    # The PDF has them too, each with its own signature line.
+    rep = f"/api/studies/{sid}/interpretation"
+    assert client.put(rep, headers=h, json={"sections": {"impression": "Abnormal."}, "base_rev": None}).status_code == 200
+    text = _pdf_text(client.get(rep + "/pdf").content)
+    assert "Daily reports" in text and "Quiet night. No zebrafish events." in text and "Frequent left temporal sharp waves." in text
+    assert "Day 1  |  2026-12-15  |  30 s  |  not signed" in text and "Day 2  |  2026-12-16  |  30 s  |  signed by alice on" in text
+
+    # Search finds a daily note, and says which day; the comments-only scope does not.
+    r = find("zebrafish")
+    assert r["total"] == 1 and r["items"][0]["count"] == 1
+    hit = r["items"][0]["hits"][0]
+    assert hit["kind"] == "daily" and hit["day"] == 0 and hit["start"] == 0 and hit["status"] == "draft" and "zebrafish" in hit["text"]
+    assert find("temporal sharp")["items"][0]["hits"][0] == {
+        "kind": "daily", "day": 1, "start": 30.0, "status": "signed", "by": "alice", "text": "Frequent left temporal sharp waves."}
+    assert find("zebrafish", scope=["comments"])["total"] == 0
+    # Not across locations.
+    he = {"X-CSRF-Token": dev_login(client, "eve", groups=("ov-user", "eeg-emu"))}
+    assert client.post("/api/search", headers=he, json={"q": "zebrafish"}).json()["total"] == 0
+    # And the words searched for are not in the audit log.
+    with dbmod.session_factory()() as db:
+        assert "zebrafish" not in json.dumps([e.detail for e in db.scalars(select(AuditEvent))])

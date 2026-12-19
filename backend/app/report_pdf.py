@@ -56,7 +56,20 @@ def _utc(iso: str | None) -> str:
     return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def build(study, loc_name: str, rep: dict, clock: Clock, generated_by: str) -> bytes:
+def _day_title(d: dict) -> str:
+    """"Day 2  |  2026-12-16  |  signed by ..." for a daily note."""
+    parts = [f"Day {d['index'] + 1}"]
+    if d.get("date"):
+        parts.append(d["date"])
+    parts.append(span(max(0.0, d["end"] - d["start"])))
+    if d["status"] == "signed":
+        parts.append(f"signed by {d.get('signed_by') or '-'} on {_utc(d.get('signed_at'))}")
+    else:
+        parts.append("not signed")
+    return "  |  ".join(parts)
+
+
+def build(study, loc_name: str, rep: dict, clock: Clock, generated_by: str, daily_notes: list[dict] | None = None) -> bytes:
     draft = rep["status"] != "signed"
     waiting = rep["status"] == "submitted"
     mark = "AWAITING CO-SIGNATURE, NOT SIGNED" if waiting else "DRAFT, NOT SIGNED"
@@ -137,6 +150,15 @@ def build(study, loc_name: str, rep: dict, clock: Clock, generated_by: str) -> b
              for i, z in enumerate(seizures, 1)],
             [0.35, 0.9, 0.9, 0.9, 0.9, 0.7, 1.4, 2.2],
         )
+
+    if daily_notes:
+        # Each day's note carries its own signature; the report's signature below does not cover them.
+        doc.heading("Daily reports")
+        for d in daily_notes:
+            doc.subheading(_day_title(d))
+            doc.paragraph(d["text"].strip())
+            if d.get("integrity") == "mismatch":
+                doc.paragraph("Warning: this note no longer matches what was signed.", "F2", 9, color=RED)
 
     doc.heading("Signature")
     if waiting:

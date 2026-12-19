@@ -1,4 +1,4 @@
-import { FilePenLine, FileText, MessageSquare, Search as SearchIcon } from "lucide-react";
+import { CalendarDays, FilePenLine, FileText, MessageSquare, Search as SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Me, type SearchHit, type SearchResult, type SearchScope } from "../api";
 import { categoryColor, maskName } from "../components/ui";
@@ -86,6 +86,7 @@ export default function Search({ me }: { me: Me }) {
   const open = (id: string, h?: SearchHit) => {
     if (!h) navigate(`/review/${id}`);
     else if (h.kind === "comment") navigate(`/review/${id}?t=${Math.max(0, Math.round((h.onset - 2) * 1000) / 1000)}`);
+    else if (h.kind === "daily") navigate(`/review/${id}?t=${Math.max(0, Math.round(h.start * 1000) / 1000)}&panel=report`);
     else navigate(`/review/${id}?panel=report`);
   };
 
@@ -165,12 +166,12 @@ export default function Search({ me }: { me: Me }) {
             </button>
             {hits.map((h, i) => (
               <button key={i} className="search-hit" onClick={() => open(s.id, h)}
-                title={h.kind === "comment" ? "Open the recording at this comment" : "Open the study with its report"}>
+                title={h.kind === "comment" ? "Open the recording at this comment" : h.kind === "daily" ? "Open the recording at the start of this day, with the daily reports" : "Open the study with its report"}>
                 <span className={`search-kind ${h.kind}`}>
-                  {h.kind === "comment" ? <MessageSquare size={13} /> : h.kind === "report" ? <FileText size={13} /> : <FilePenLine size={13} />}
+                  {h.kind === "comment" ? <MessageSquare size={13} /> : h.kind === "report" ? <FileText size={13} /> : h.kind === "daily" ? <CalendarDays size={13} /> : <FilePenLine size={13} />}
                 </span>
                 <span className="search-where">
-                  {h.kind === "comment" ? <span className="mono">{fmtHMS(h.onset)}</span> : h.kind === "report" ? h.section : "Addendum"}
+                  {h.kind === "comment" ? <span className="mono">{fmtHMS(h.onset)}</span> : h.kind === "report" ? h.section : h.kind === "daily" ? `Daily note, day ${h.day + 1}` : "Addendum"}
                 </span>
                 <span className="search-text">
                   {h.kind === "comment" && h.category && (
@@ -180,6 +181,7 @@ export default function Search({ me }: { me: Me }) {
                 </span>
                 <span className="search-by faint">
                   {h.kind === "report" && h.status !== "signed" ? `${h.status === "submitted" ? "awaiting co-signature" : "draft"} · ` : ""}
+                  {h.kind === "daily" && h.status !== "signed" ? "draft · " : ""}
                   {h.kind === "comment" && h.origin === "file" ? "study file" : h.by}
                 </span>
               </button>

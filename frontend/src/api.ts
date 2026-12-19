@@ -186,7 +186,8 @@ export type SearchScope = "comments" | "reports";
 export type SearchHit =
   | { kind: "comment"; id: string; onset: number; category: string; text: string; by: string; origin: "app" | "file" }
   | { kind: "report"; section: string; text: string; status: ReportState; by: string }
-  | { kind: "addendum"; text: string; by: string; at: string | null };
+  | { kind: "addendum"; text: string; by: string; at: string | null }
+  | { kind: "daily"; day: number; start: number; text: string; status: "draft" | "signed"; by: string };
 export interface SearchResult {
   terms: string[]; // the words the server looked for (for highlighting)
   items: { study: StudySummary; hits: SearchHit[]; count: number }[];
@@ -243,6 +244,7 @@ export interface StudyReport extends StudySummary {
   sample_times: [number, number][];
   annotations: Annotation[];
   interpretation: Interpretation | null;
+  daily: (Omit<DailyNote, "signed_by_me"> & { index: number; start: number; end: number; date: string | null })[]; // days that have a note
   generated_at: string;
   generated_by: string;
 }

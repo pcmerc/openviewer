@@ -1,4 +1,4 @@
-"""Search across studies: comments, report text, standardized findings and addenda.
+"""Search across studies: comments, report text, standardized findings, addenda and daily notes.
 
 Only studies in locations the person can access are searched. The search text
 can name a patient or a finding, so it travels in the request body (never in a
@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..auth import Principal, aware, current_principal
 from ..db import get_db
-from ..models import Annotation, InterpretationReport, ReportAddendum, Study
+from ..models import Annotation, DailyReport, InterpretationReport, ReportAddendum, Study
 from ..reporting import SECTIONS, structured_text
 from .studies import _locations, _recorded_key, study_summary
 
@@ -122,6 +122,7 @@ def search(body: SearchIn, request: Request, p: Principal = Depends(current_prin
                          _all(func.lower(Annotation.category + " " + Annotation.text), terms))
     addendum_match = _all(func.lower(ReportAddendum.text), terms)
     report_match = _all(InterpretationReport.search_text, terms)
+    daily_match = _all(func.lower(DailyReport.text), terms)
 
     # Pass 1: which studies match, and how often (ids and dates only).
     found: dict[str, dict] = {}
@@ -129,7 +130,7 @@ def search(body: SearchIn, request: Request, p: Principal = Depends(current_prin
     def count(rows, what: str) -> None:
         for sid, date, time, seen, n in rows:
             f = found.setdefault(sid, {"key": SimpleNamespace(test_date=date, test_time=time, first_seen=seen),
-                                       "comments": 0, "report": 0, "addenda": 0})
+                                       "comments": 0, "report": 0, "addenda": 0, "daily": 0})
             f[what] += n
 
     if "comments" in body.scope:
@@ -140,6 +141,8 @@ def search(body: SearchIn, request: Request, p: Principal = Depends(current_prin
                          .where(*in_scope, report_match).group_by(*key_cols)).all(), "report")
         count(db.execute(select(*key_cols, func.count()).join(ReportAddendum, ReportAddendum.study_id == Study.id)
                          .where(*in_scope, addendum_match).group_by(*key_cols)).all(), "addenda")
+        count(db.execute(select(*key_cols, func.count()).join(DailyReport, DailyReport.study_id == Study.id)
+                         .where(*in_scope, daily_match).group_by(*key_cols)).all(), "daily")
     order = sorted(found, key=lambda sid: (_recorded_key(found[sid]["key"]), sid), reverse=True)
     page = order[body.offset: body.offset + body.limit]
 
@@ -150,7 +153,7 @@ def search(body: SearchIn, request: Request, p: Principal = Depends(current_prin
         if s is None or s.location_id not in locs:
             continue
         hits: list[dict] = []
-        total = f["comments"] + f["addenda"]
+        total = f["comments"] + f["addenda"] + f["daily"]
         if f["report"]:
             r = db.get(InterpretationReport, sid)
             rh = _report_hits(r, terms) if r is not None else []
@@ -161,6 +164,11 @@ def search(body: SearchIn, request: Request, p: Principal = Depends(current_prin
                                 .order_by(ReportAddendum.created_at).limit(HITS_PER_STUDY)):
                 hits.append({"kind": "addendum", "text": snippet(a.text, terms), "by": a.author_name,
                              "at": aware(a.created_at).isoformat() if a.created_at else None})
+        if f["daily"]:
+            for d in db.scalars(select(DailyReport).where(DailyReport.study_id == sid, daily_match)
+                                .order_by(DailyReport.day).limit(HITS_PER_STUDY)):
+                hits.append({"kind": "daily", "day": d.day, "start": d.start_s, "text": snippet(d.text, terms),
+                             "status": d.status, "by": d.signed_by_name or d.updated_by_name})
         if f["comments"]:
             for a in db.scalars(select(Annotation).where(Annotation.study_id == sid, comment_match)
                                 .order_by(Annotation.onset).limit(HITS_PER_STUDY)):

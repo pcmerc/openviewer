@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit, burden, daily
-from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, current_principal, require_roles
 from ..config import get_settings
 from ..db import get_db
 from ..locations import Location
@@ -38,22 +38,6 @@ def _plan(study: Study, loc: Location) -> list[dict]:
                       rec.sample_count() / rec.sampling_rate, get_settings().daily_report_hour)
 
 
-def _note_out(r: DailyReport | None) -> dict | None:
-    if r is None:
-        return None
-    integrity = None
-    if r.status == "signed" and r.signed_at is not None:
-        ok = daily.signed_hash(r.study_id, r.day, r.start_s, r.end_s, r.text, r.signed_by_sub, aware(r.signed_at)) == r.signed_hash
-        integrity = "ok" if ok else "mismatch"
-    return {
-        "text": r.text, "status": r.status, "rev": r.rev,
-        "updated_by": r.updated_by_name or None, "updated_at": aware(r.updated_at).isoformat() if r.updated_at else None,
-        "signed_by": r.signed_by_name or None, "signed_by_me": False,
-        "signed_at": aware(r.signed_at).isoformat() if r.signed_at else None,
-        "integrity": integrity,
-    }
-
-
 def _out(db: Session, study: Study, loc: Location, p: Principal) -> dict:
     days = _plan(study, loc)
     notes = {r.day: r for r in db.scalars(select(DailyReport).where(DailyReport.study_id == study.id))}
@@ -68,7 +52,7 @@ def _out(db: Session, study: Study, loc: Location, p: Principal) -> dict:
     for d in days:
         a, b = d["start"], d["end"]
         last = d["index"] == len(days) - 1
-        note = _note_out(notes.get(d["index"]))
+        note = daily.note_out(notes.get(d["index"]))
         r = notes.get(d["index"])
         if note is not None:
             note["signed_by_me"] = r.status == "signed" and r.signed_by_sub == p.sub

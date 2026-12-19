@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from .. import audit, burden, protocol
+from .. import audit, burden, daily, protocol
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
 from ..config import get_settings
 from ..db import get_db
@@ -584,6 +584,9 @@ def study_report(study_id: str, request: Request, p: Principal = Depends(current
         "sample_times": [[s, t] for s, t in rec.sample_times[:10000]],
         "annotations": [annotation_out(a, p) for a in _live_annotations(db, study.id)],
         "interpretation": interpretation_out(db.get(InterpretationReport, study.id), addenda_for(db, study.id)),
+        "daily": daily.notes_for(db, study.id, daily.plan(
+            rec.test_date, rec.test_time, rec.sample_times, rec.sampling_rate,
+            rec.sample_count() / rec.sampling_rate, get_settings().daily_report_hour)),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "generated_by": p.display,
     }
