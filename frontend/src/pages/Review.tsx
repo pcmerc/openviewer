@@ -208,7 +208,13 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   // Use the preferred montage if it applies to this recording, else the study's best one.
   const montage = study?.montages.some((m) => m.id === prefs.montage) ? prefs.montage : study?.montages[0]?.id ?? "referential";
   // The channel rows on screen, in display order: what a channel-specific comment can name.
-  const rowLabels = useMemo(() => layoutRows(labels, prefs.channelLayouts[montage]).map((r) => r.label), [labels, prefs.channelLayouts, montage]);
+  const rowLabels = useMemo(
+    () => [
+      ...layoutRows(labels, prefs.channelLayouts[montage]).map((r) => r.label),
+      ...(study?.extra_signals ?? []).map((s) => s.label).filter((l) => !prefs.hiddenSignals.includes(l)),
+    ],
+    [labels, prefs.channelLayouts, montage, study, prefs.hiddenSignals],
+  );
 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
   const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
@@ -835,6 +841,9 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
               labels={labels}
               layout={prefs.channelLayouts[montage]}
               montageName={montages.find((m) => m.id === montage)?.name ?? montage}
+              signals={study.extra_signals}
+              hiddenSignals={prefs.hiddenSignals}
+              onSignals={(hidden) => setPrefs({ hiddenSignals: hidden })}
               onChange={(l) => {
                 const next = { ...prefs.channelLayouts };
                 if (l) next[montage] = l;
@@ -977,6 +986,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                   onSize={() => {}}
                   drawTick={drawTick}
                   layout={priorMontage === montage ? prefs.channelLayouts[montage] : undefined}
+                  hiddenSignals={prefs.hiddenSignals}
                   detections={[]}
                 />
               </div>
@@ -1013,6 +1023,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                   drawTick={drawTick}
                   layout={prefs.channelLayouts[montage]}
                   snapRef={snapCompare}
+                  hiddenSignals={prefs.hiddenSignals}
                   detections={openCandidates}
                 />
               </div>
@@ -1046,6 +1057,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                 layout={prefs.channelLayouts[montage]}
                 onLabels={setLabels}
                 snapRef={snapMain}
+                hiddenSignals={prefs.hiddenSignals}
                 detections={openCandidates}
                 onMeasure={setMeasured}
                 measuring={measuring}

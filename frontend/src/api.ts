@@ -228,6 +228,7 @@ export interface StudyDetail extends StudySummary {
   format: string;
   patient: { name: string; id: string; sex: string; birth_date: string };
   channels: string[];
+  extra_signals: { label: string; unit: string; rate: number }[]; // recorded at another rate; shown under the EEG
   montages: { id: string; name: string; custom: boolean; shared?: boolean; editable?: boolean }[];
   electrodes: { name: string; label: string; eeg: boolean }[];
   sample_times: [number, number][];
@@ -429,7 +430,20 @@ export interface CustomMontage {
 
 export type MontageInput = Pick<CustomMontage, "name" | "derivations" | "include_other" | "shared">;
 
+/** A signal recorded at another rate than the EEG (SpO2, respiration), in its own unit. */
+export interface ExtraData {
+  label: string;
+  unit: string;
+  rate: number;
+  start_sample: number; // at this signal's own rate
+  n_samples: number;
+  decimated: boolean;
+  points: number;
+  values: Float32Array;
+}
+
 export interface WindowData {
+  extra: ExtraData[];
   labels: string[];
   start_sample: number;
   n_samples: number;
@@ -717,14 +731,18 @@ export const api = {
     p: { start: number; duration: number; montage: string; lff: number | null; hff: number | null; notch: number | null; max_points: number },
     signal?: AbortSignal,
   ): Promise<WindowData> {
-    const raw = await request<Omit<WindowData, "channels"> & { data: string }>(
+    const raw = await request<Omit<WindowData, "channels" | "extra"> & { data: string; extra?: (Omit<ExtraData, "values"> & { data: string })[] }>(
       "GET",
       `/api/studies/${encodeURIComponent(id)}/data?${qs(p)}`,
       undefined,
       { signal },
     );
-    const { data, ...rest } = raw;
-    return { ...rest, channels: decodeChannels(data, raw.labels.length, raw.points) };
+    const { data, extra, ...rest } = raw;
+    return {
+      ...rest,
+      channels: decodeChannels(data, raw.labels.length, raw.points),
+      extra: (extra ?? []).map(({ data: d, ...e }) => ({ ...e, values: decodeChannels(d, 1, e.points)[0] ?? new Float32Array(0) })),
+    };
   },
 
   annotations: (id: string, background = false) =>

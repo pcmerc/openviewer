@@ -99,18 +99,39 @@ ID=SYNTH-{name.upper()}
 """
 
 
-def write_edf(path: str, data: np.ndarray, fs: int, name: str, bdf: bool, annotations: list[tuple[float, float, str]]) -> None:
-    """Write EDF+ (int16) or BDF+ (int24) with an annotations signal."""
+def synth_extras(seconds: float, rng) -> list[tuple[str, str, int, float, float, np.ndarray]]:
+    """Signals at other rates than the EEG: (label, unit, samples per second, physical min, physical max, values)."""
+    n1 = int(seconds)
+    t1 = np.arange(n1)
+    # SpO2 near 97 %, with one slow dip to about 88 % a third of the way in.
+    spo2 = 97 + 0.4 * rng.normal(size=n1) - 9 * np.exp(-((t1 - seconds / 3) ** 2) / (2 * 6.0 ** 2))
+    t32 = np.arange(int(seconds * 32)) / 32
+    resp = 40 * np.sin(2 * np.pi * 0.25 * t32) + 3 * rng.normal(size=t32.size)  # 15 breaths a minute
+    return [("SpO2", "%", 1, 0.0, 100.0, np.clip(spo2, 0, 100)), ("Resp chest", "au", 32, -100.0, 100.0, resp)]
+
+
+def write_edf(path: str, data: np.ndarray, fs: int, name: str, bdf: bool, annotations: list[tuple[float, float, str]],
+              extras: list[tuple[str, str, int, float, float, np.ndarray]] = ()) -> None:
+    """Write EDF+ (int16) or BDF+ (int24) with an annotations signal.
+
+    ``extras`` are written after the EEG, each at its own number of samples per record.
+    """
     n_ch, n = data.shape
     rec_dur = 1
     nrec = n // fs
     ann_bytes = 120
     bps = 3 if bdf else 2
     ann_samples = ann_bytes // bps
-    labels = [f"EEG {c}" if c != "ECG" else "ECG" for c in CHANNELS] + ["BDF Annotations" if bdf else "EDF Annotations"]
+    ann_label = "BDF Annotations" if bdf else "EDF Annotations"
+    labels = [f"EEG {c}" if c != "ECG" else "ECG" for c in CHANNELS] + [e[0] for e in extras] + [ann_label]
     ns = len(labels)
     dmax = 8388607 if bdf else 32767
     pmax = 3200.0
+    ext = {e[0]: e for e in extras}
+    unit_of = lambda lab: "" if lab == ann_label else ext[lab][1] if lab in ext else "uV"  # noqa: E731
+    lo_of = lambda lab: -1 if lab == ann_label else ext[lab][3] if lab in ext else -pmax  # noqa: E731
+    hi_of = lambda lab: 1 if lab == ann_label else ext[lab][4] if lab in ext else pmax  # noqa: E731
+    spr_of = lambda lab: ann_samples if lab == ann_label else ext[lab][2] if lab in ext else fs  # noqa: E731
     def f(v, w):
         b = str(v).encode("ascii")[:w]
         return b + b" " * (w - len(b))
@@ -120,26 +141,33 @@ def write_edf(path: str, data: np.ndarray, fs: int, name: str, bdf: bool, annota
     hdr += f(256 * (ns + 1), 8) + f("BDF+C" if bdf else "EDF+C", 44) + f(nrec, 8) + f(rec_dur, 8) + f(ns, 4)
     for lab in labels: hdr += f(lab, 16)
     for _ in labels: hdr += f("", 80)
-    for lab in labels: hdr += f("" if "Annotations" in lab else "uV", 8)
-    for lab in labels: hdr += f(-1 if "Annotations" in lab else -pmax, 8)
-    for lab in labels: hdr += f(1 if "Annotations" in lab else pmax, 8)
+    for lab in labels: hdr += f(unit_of(lab), 8)
+    for lab in labels: hdr += f(lo_of(lab), 8)
+    for lab in labels: hdr += f(hi_of(lab), 8)
     for lab in labels: hdr += f(-dmax - 1 if not bdf or "Annotations" not in lab else -8388608, 8)
     for lab in labels: hdr += f(dmax, 8)
     for _ in labels: hdr += f("", 80)
-    for lab in labels: hdr += f(ann_samples if "Annotations" in lab else fs, 8)
+    for lab in labels: hdr += f(spr_of(lab), 8)
     for _ in labels: hdr += f("", 32)
     gain = (2 * pmax) / (2 * dmax + 1)
     digital = np.clip(np.round((data + pmax) / gain - dmax - 1), -dmax - 1, dmax).astype(np.int64)
+    def put(fh, seg):
+        if bdf:
+            fh.write((seg & 0xFFFFFF).astype("<u4").view(np.uint8).reshape(-1, 4)[:, :3].tobytes())
+        else:
+            fh.write(seg.astype("<i2").tobytes())
+
+    ext_digital = []
+    for _, _, rate, lo, hi, values in extras:
+        g = (hi - lo) / (2 * dmax + 1)
+        ext_digital.append((rate, np.clip(np.round((values - lo) / g - dmax - 1), -dmax - 1, dmax).astype(np.int64)))
     with open(path, "wb") as fh:
         fh.write(hdr)
         for r in range(nrec):
             for c in range(n_ch):
-                seg = digital[c, r * fs:(r + 1) * fs]
-                if bdf:
-                    u = (seg & 0xFFFFFF).astype("<u4").view(np.uint8).reshape(-1, 4)[:, :3]
-                    fh.write(u.tobytes())
-                else:
-                    fh.write(seg.astype("<i2").tobytes())
+                put(fh, digital[c, r * fs:(r + 1) * fs])
+            for rate, d in ext_digital:
+                put(fh, d[r * rate:(r + 1) * rate])
             tal = f"+{r}\x14\x14\x00".encode()
             for onset, dur, text in annotations:
                 if r <= onset < r + 1:
@@ -161,13 +189,15 @@ def main() -> None:
     ap.add_argument("--grow", type=int, default=0)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--format", choices=["lay", "edf", "bdf"], default="lay")
+    ap.add_argument("--extras", action="store_true", help="EDF/BDF: add SpO2 (1 Hz) and respiration (32 Hz) signals")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     rng = np.random.default_rng(a.seed)
     if a.format != "lay":
         data = synth(a.fs, 0.0, a.minutes * 60, (120.0, 165.0), rng)
         write_edf(os.path.join(a.outdir, f"{a.name}.{a.format}"), data, a.fs, a.name, a.format == "bdf",
-                  [(5.0, 0.0, "Recording start (synthetic)"), (60.0, 2.0, "Eyes closed")])
+                  [(5.0, 0.0, "Recording start (synthetic)"), (60.0, 2.0, "Eyes closed")],
+                  synth_extras(a.minutes * 60, rng) if a.extras else ())
         return
     dat_name = f"{a.name}.dat"
     seizure = (120.0, 165.0)

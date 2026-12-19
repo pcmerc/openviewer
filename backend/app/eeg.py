@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -273,6 +274,33 @@ def render_window(
     nshown = x.shape[1]
     x, dec = minmax_decimate(x, max_points)
     return Window([d.label for d in derivs], x, start, nshown, dec, info.sample_count())
+
+
+MAX_EXTRA_SAMPLES = 2_000_000  # per signal and request, whatever the header claims
+
+
+def render_extra(info: Recording, start_s: float, duration_s: float, max_points: int) -> list[dict]:
+    """The recording's extra signals over a window, each at its own rate and in its own unit.
+
+    A window holds the samples whose time falls in [start, start + duration),
+    so consecutive windows neither overlap nor leave a sample out, plus one
+    more so that a line drawn through them reaches the next window.
+    """
+    out = []
+    for k, sig in enumerate(info.extra):
+        first = math.ceil(start_s * sig.rate - 1e-9)
+        n = math.ceil((start_s + duration_s) * sig.rate - 1e-9) - first
+        if n <= 0 or n > MAX_EXTRA_SAMPLES:
+            values, first, n = np.zeros(0, dtype=np.float32), max(0, first), 0
+        else:
+            values, first = info.read_extra(k, first, n + 1)
+        x, dec = minmax_decimate(values[None, :], max_points)
+        out.append({
+            "label": sig.label, "unit": sig.unit, "rate": sig.rate,
+            "start_sample": int(first), "n_samples": int(values.shape[0]),
+            "decimated": dec, "points": int(x.shape[1]), "data": x[0].astype("<f4"),
+        })
+    return out
 
 
 # ---------------------------------------------------------------- trends

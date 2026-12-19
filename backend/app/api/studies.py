@@ -22,7 +22,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..eeg import (
     MONTAGES, available_montages, build_custom_montage, build_montage, compute_trends, display_label, is_eeg,
-    montage_as_names, normalize_label, render_window,
+    montage_as_names, normalize_label, render_extra, render_window,
 )
 from ..analysis import MAP_BANDS, MAX_SPECTRUM_SECONDS, scalp_map, spectrum
 from ..edf_export import ExportComment, ExportError, export_edf
@@ -377,6 +377,8 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
         "format": rec.format_id,
         "patient": {"name": study.patient_name, "id": pt.id, "sex": pt.sex, "birth_date": pt.birth_date},
         "channels": [lbl for lbl, _ in rec.channels],
+        # Recorded at another rate than the EEG and shown under it, in their own unit.
+        "extra_signals": [{"label": e.label, "unit": e.unit, "rate": e.rate} for e in rec.extra],
         "montages": [{"id": k, "name": MONTAGES[k], "custom": False} for k in available_montages(rec)] + [
             {"id": m["id"], "name": m["name"], "custom": True, "shared": m["shared"], "editable": m["editable"]}
             for m in (montage_out(cm, p) for cm in visible_montages(db, p))
@@ -422,8 +424,12 @@ def get_data(
         w = render_window(rec, start, duration, _resolve_montage(db, p, rec, montage), lff, hff, notch, max_points)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    extra = render_extra(rec, start, duration, max_points) if rec.extra else []
+    for e in extra:
+        e["data"] = base64.b64encode(e["data"].tobytes()).decode()
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
     return {
+        "extra": extra,  # signals at another rate (SpO2, respiration...), each in its own unit
         "labels": w.labels,
         "start_sample": w.first_sample,
         "n_samples": w.n_samples,

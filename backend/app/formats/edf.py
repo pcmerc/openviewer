@@ -3,8 +3,9 @@
 Specification: https://www.edfplus.info/specs/ (EDF+ is a superset of EDF;
 BDF is the same layout with 24-bit samples).
 
-Signals sampled at a different rate from the main EEG (e.g. SpO2 at 1 Hz)
-are not displayed in this version; the most common sampling rate wins.
+The most common sampling rate is taken as the EEG. Signals sampled at
+another rate (e.g. SpO2 at 1 Hz, respiration at 32 Hz) are "extra" signals:
+read on their own, in the unit the header gives, and shown under the EEG.
 """
 
 from __future__ import annotations
@@ -16,10 +17,11 @@ from datetime import datetime
 
 import numpy as np
 
-from .base import Comment, FormatError, Patient, Recording
+from .base import Comment, ExtraSignal, FormatError, Patient, Recording
 
 MAX_SIGNALS = 1024
 MAX_ANNOTATION_RECORDS = 500_000
+MAX_EXTRA_SIGNALS = 32
 _UNITS = {"uv": 1.0, "µv": 1.0, "μv": 1.0, "mv": 1e3, "v": 1e6, "nv": 1e-3}
 
 
@@ -127,6 +129,18 @@ class EdfRecording(Recording):
         self.offset = np.array(offs, dtype=np.float64)[:, None]
         self.channels = [(labels[i] or f"Ch{k + 1}", k) for k, i in enumerate(self.sel)]
 
+        # Signals at another rate, kept in their own unit. One with a calibration
+        # that makes no sense is left out; it does not make the EEG unreadable.
+        self._extra: list[tuple[int, int, float, float]] = []  # (offset in record, samples per record, gain, offset)
+        for i in data_sigs:
+            if spr[i] == rate_n or len(self.extra) >= MAX_EXTRA_SIGNALS:
+                continue
+            if dmax[i] <= dmin[i] or pmax[i] == pmin[i]:
+                continue
+            g = (pmax[i] - pmin[i]) / (dmax[i] - dmin[i])
+            self._extra.append((int(offsets[i]), spr[i], g, pmin[i] - dmin[i] * g))
+            self.extra.append(ExtraSignal(labels[i] or f"Signal {i + 1}", units[i][:8], spr[i] / self.record_duration))
+
         self._parse_ids(_ascii(h[8:88]), _ascii(h[168:176]), _ascii(h[176:184]))
         self._comments: list[Comment] | None = None
 
@@ -199,6 +213,14 @@ class EdfRecording(Recording):
             return np.zeros((len(self.sel), 0), dtype=np.float32), start
         r0 = start // self.n_per_record
         r1 = (stop - 1) // self.n_per_record + 1
+        recs = self._records(r0, r1)
+        cols = np.stack([recs[:, o: o + self.n_per_record].reshape(-1) for o in self.sel_offsets])
+        data = (cols * self.gain + self.offset).astype(np.float32)
+        lead = start - r0 * self.n_per_record
+        return data[:, lead: lead + (stop - start)], start
+
+    def _records(self, r0: int, r1: int) -> np.ndarray:
+        """Data records r0..r1 as integers, one row per record (fewer rows if the file ends first)."""
         with open(self.path, "rb") as fh:
             fh.seek(self.header_bytes + r0 * self.record_bytes)
             buf = fh.read((r1 - r0) * self.record_bytes)
@@ -209,11 +231,20 @@ class EdfRecording(Recording):
             ints = np.where(ints >= 1 << 23, ints - (1 << 24), ints)
         else:
             ints = np.frombuffer(buf[: nrec * self.record_bytes], dtype="<i2")
-        recs = ints.reshape(nrec, self.record_samples)
-        cols = np.stack([recs[:, o: o + self.n_per_record].reshape(-1) for o in self.sel_offsets])
-        data = (cols * self.gain + self.offset).astype(np.float32)
-        lead = start - r0 * self.n_per_record
-        return data[:, lead: lead + (stop - start)], start
+        return ints.reshape(nrec, self.record_samples)
+
+    def read_extra(self, index: int, start_sample: int, n_samples: int) -> tuple[np.ndarray, int]:
+        off, per_record, gain, offset = self._extra[index]
+        total = self.n_records() * per_record
+        start = max(0, min(int(start_sample), total))
+        stop = max(start, min(start + int(n_samples), total))
+        if stop == start:
+            return np.zeros(0, dtype=np.float32), start
+        r0 = start // per_record
+        recs = self._records(r0, (stop - 1) // per_record + 1)
+        values = (recs[:, off: off + per_record].reshape(-1) * gain + offset).astype(np.float32)
+        lead = start - r0 * per_record
+        return values[lead: lead + (stop - start)], start
 
 
 def open_edf(path: str, contains) -> EdfRecording:  # noqa: ARG001 - single-file format
