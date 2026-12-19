@@ -22,6 +22,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["Esc", "Clear the measurement"],
       ["V", "Show / hide the video (studies with video)"],
       ["F", "Focus view: only the EEG, no header or toolbar"],
+      ["A", "Artifact reduction on / off (off again whenever a study is opened)"],
       ["S", "Split view: pin this page beside the EEG, or close the split"],
       ["Shift + S", "Split view: swap the pinned page and the current one"],
       ["[ / ]", "Split view: previous / next page in the pinned pane"],
@@ -60,6 +61,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["Pinch up and down", "Sensitivity"],
       ["Tap", "Set the time a new comment goes to"],
       ["Tap and hold", "Write a comment at that time"],
+      ["Measure button, then drag", "Calipers on that channel: time, frequency and amplitude. Drag a corner to adjust; tap to clear"],
     ],
   },
 ];

@@ -38,6 +38,7 @@ export interface Prefs {
   jumpCategory: string; // N / P go to the next comment of this category ("" = any comment)
   commentSort: "asc" | "desc";
   channelLayouts: Record<string, ChannelLayout>; // keyed by montage id
+  hiddenSignals: string[]; // extra signals (SpO2, respiration...) not shown, by label
   studySort: "recent" | "recorded_desc" | "recorded_asc" | "name" | "duration" | "priority";
   viewPresets: ViewPreset[];
   savedFilters: SavedFilter[]; // named study-list filters, this browser only
@@ -87,6 +88,7 @@ export const DEFAULT_PREFS: Prefs = {
   jumpCategory: "",
   commentSort: "asc",
   channelLayouts: {},
+  hiddenSignals: [],
   studySort: "recent",
   viewPresets: [],
   savedFilters: [],

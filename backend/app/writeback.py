@@ -48,10 +48,21 @@ class WritebackError(RuntimeError):
     pass
 
 
+def channel_suffix(channels: list | None) -> str:
+    """" [F7-T3, T3-T5]": how a channel-specific mark names its channels in plain text."""
+    return f" [{', '.join(channels)}]" if channels else ""
+
+
 def display_text(a: Annotation) -> str:
+    """The comment as one line of text, as it is written to a study file or an export.
+
+    Study files have no field for channels, so they go at the end in brackets.
+    """
     if a.category and a.text:
-        return f"{a.category}: {a.text}"
-    return a.category or a.text
+        base = f"{a.category}: {a.text}"
+    else:
+        base = a.category or a.text
+    return base + channel_suffix(a.channels)
 
 
 def _lay_path(loc: Location, study: Study) -> str:

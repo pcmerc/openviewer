@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Annotation, Detection, StudyDetail, WindowData } from "../api";
-import { channelGroup, layoutRows, type ChannelGroup } from "../channels";
+import type { Annotation, Detection, ExtraData, StudyDetail, WindowData } from "../api";
+import { channelGroup, channelList, layoutRows, markRows, type ChannelGroup } from "../channels";
 import type { ChannelLayout } from "../prefs";
 import { fmtTime } from "../time";
 import { commentColor, markLabel } from "./ui";
@@ -57,7 +57,7 @@ interface Props {
   version: number;
   annotations: Annotation[];
   cursor: number | null;
-  onPick: (t: number) => void;
+  onPick: (t: number, label?: string) => void; // the time, and the channel row that was clicked
   onSize: (plotWidth: number) => void;
   drawTick: number;
   layout?: ChannelLayout;
@@ -71,11 +71,16 @@ interface Props {
   onSwipe?: (dir: 1 | -1) => void;
   onPinch?: (axis: "time" | "amp", dir: 1 | -1) => void;
   onHold?: (t: number) => void; // tap and hold
+  /** Touch: a one-finger drag measures (as a mouse drag does) instead of turning the page. */
+  measuring?: boolean;
+  /** Extra signals (SpO2, respiration...) not to show, by label. */
+  hiddenSignals?: string[];
 }
 
 const HOLD_MS = 550;
 const SWIPE_PX = 50;
 const SLOP_PX = 10;
+const GRAB_PX = 30; // how near a caliper corner a finger must land to move it
 
 /** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
 interface Measure {
@@ -85,6 +90,51 @@ interface Measure {
   tB: number;
   vB: number;
 }
+
+interface GeomRow {
+  label: string;
+  base: number; // y of the value 0
+  scale: number; // px per unit, negative-up for EEG
+  unit?: string; // set for an extra signal
+  top: number;
+  h: number;
+}
+
+/** The row under a y position (the nearest one above or below the rows). */
+function rowUnder(rows: GeomRow[], y: number): GeomRow | undefined {
+  return rows.find((r) => y < r.top + r.h) ?? rows[rows.length - 1];
+}
+
+/** A round step for an axis of about ``span`` in a few steps. */
+function niceStep(span: number): number {
+  const raw = span / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / mag;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag;
+}
+
+/**
+ * The value range an extra signal's row covers, from the data loaded around
+ * the page. A percentage (SpO2) is shown on 90 to 100 unless it goes lower,
+ * so ordinary noise near 97 % is not blown up to look like a change.
+ */
+function extraRange(parts: ExtraData[], unit: string): [number, number] {
+  let lo = Infinity, hi = -Infinity;
+  for (const e of parts)
+    for (let i = 0; i < e.values.length; i++) {
+      const x = e.values[i];
+      if (x < lo) lo = x;
+      if (x > hi) hi = x;
+    }
+  if (!isFinite(lo)) return [0, 1];
+  if (unit === "%" && lo >= 0 && hi <= 100) return [Math.min(90, Math.floor(lo / 5) * 5), 100];
+  const step = niceStep(Math.max(hi - lo, Math.abs(hi) * 0.02, 1e-6));
+  lo = Math.floor(lo / step) * step;
+  hi = Math.ceil(hi / step) * step;
+  return hi > lo ? [lo, hi] : [lo, lo + step];
+}
+
+const fmtVal = (x: number) => (Math.abs(x) >= 100 || Number.isInteger(x) ? String(Math.round(x)) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2));
 
 function fmtDt(s: number): string {
   return s >= 1 ? `${s.toFixed(2)} s` : `${Math.round(s * 1000)} ms`;
@@ -106,14 +156,17 @@ function screenPalette(): Palette {
   };
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime, onSwipe, onPinch, onHold }: Props) {
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime, onSwipe, onPinch, onHold, measuring, hiddenSignals }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
   const [measure, setMeasure] = useState<Measure | null>(null);
   // Geometry of the last draw, used to turn mouse positions into time, channel and µV.
-  const geom = useRef<{ rows: { label: string; base: number; scale: number }[]; rowH: number; plotH: number }>({ rows: [], rowH: 0, plotH: 0 });
+  // An extra signal's row carries its unit; an EEG row is in µV.
+  const geom = useRef<{ rows: GeomRow[]; plotH: number }>({ rows: [], plotH: 0 });
   const lastLabels = useRef("");
+  // While a finger drags a caliper corner: guide lines through it, since the finger hides the point.
+  const guide = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     onMeasure?.(measure ? { tA: Math.min(measure.tA, measure.tB), tB: Math.max(measure.tA, measure.tB) } : null);
@@ -153,7 +206,23 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     const ctx = c.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const v = viewRef.current ?? view;
-    paint(ctx, size.current.w, size.current.h, v, screenPalette());
+    const pal = screenPalette();
+    paint(ctx, size.current.w, size.current.h, v, pal);
+    if (guide.current) {
+      // Lines through the caliper corner under the finger (not part of snapshots).
+      const gx = Math.round(guide.current.x) + 0.5, gy = Math.round(guide.current.y) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = pal.accent;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, geom.current.plotH);
+      ctx.moveTo(GUTTER, gy);
+      ctx.lineTo(size.current.w, gy);
+      ctx.stroke();
+      ctx.restore();
+    }
     const vt = videoTime?.current?.();
     if (vt === undefined || vt < v.t - 1e-6 || vt > v.t + v.timebase) return;
     // Where the video is: a solid line with a small flag, in its own colour.
@@ -232,10 +301,28 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       queueMicrotask(() => onLabels?.(labels));
     }
     const rows = layoutRows(labels, layout);
-    const n = Math.max(1, rows.length);
-    const rowH = plotH / n;
+    // Signals at another rate (SpO2, respiration) get rows of their own under the EEG.
+    const hiddenSig = new Set(hiddenSignals ?? []);
+    const extras = (chunks.find(Boolean)?.extra ?? []).map((e, j) => ({ e, j })).filter(({ e }) => !hiddenSig.has(e.label)).map(({ e, j }, k) => {
+      const parts = chunks.flatMap((c) => (c?.extra[j] ? [c.extra[j]] : []));
+      return { label: e.label, unit: e.unit, parts, range: extraRange(parts, e.unit), k: rows.length + k };
+    });
+    // An extra row is tall enough to read its scale, as long as the EEG keeps most of the page.
+    const extraH = extras.length ? Math.min(Math.max(34, plotH * 0.07), (plotH * (rows.length ? 0.4 : 1)) / extras.length) : 0;
+    const eegH = plotH - extraH * extras.length;
+    const rowH = eegH / Math.max(1, rows.length);
     const scaleOf = (r: { sens: number | null }) => PX_PER_MM / (r.sens ?? v.sensitivity); // px per µV
-    geom.current = { rows: rows.map((r, k) => ({ label: r.label, base: rowH * (k + 0.5), scale: scaleOf(r) })), rowH, plotH };
+    // An extra row maps its range onto the middle 70 % of the row, larger values up.
+    const extraGeom = extras.map((x, q) => {
+      const top = eegH + q * extraH;
+      const scale = -(extraH * 0.7) / (x.range[1] - x.range[0]);
+      return { label: x.label, unit: x.unit || " ", scale, base: top + extraH * 0.85 - x.range[0] * scale, top, h: extraH };
+    });
+    const rowBox = (k: number) => (k < rows.length ? { top: k * rowH, h: rowH } : { top: eegH + (k - rows.length) * extraH, h: extraH });
+    geom.current = {
+      rows: [...rows.map((r, k) => ({ label: r.label, base: rowH * (k + 0.5), scale: scaleOf(r), top: k * rowH, h: rowH })), ...extraGeom],
+      plotH,
+    };
 
     // labels + baselines
     ctx.textBaseline = "middle";
@@ -255,16 +342,37 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
         ctx.fillText(rows[k].label, GUTTER - 12, y);
       }
     }
+    for (let q = 0; q < extras.length; q++) {
+      const x = extras[q], g = extraGeom[q];
+      const y = g.top + g.h / 2;
+      ctx.fillStyle = label;
+      ctx.textAlign = "right";
+      ctx.font = `600 11.5px ${css("--font")}`;
+      const scaleText = `${fmtVal(x.range[0])}–${fmtVal(x.range[1])}${x.unit ? ` ${x.unit}` : ""}`;
+      if (g.h >= 26) {
+        ctx.fillText(x.label.slice(0, 11), GUTTER - 12, y - 6);
+        ctx.font = `500 9.5px ${css("--font")}`;
+        ctx.fillText(scaleText, GUTTER - 12, y + 7);
+      } else {
+        ctx.fillText(x.label.slice(0, 11), GUTTER - 12, y);
+      }
+      // A rule above each of the other signals, so they read as their own strips.
+      ctx.strokeStyle = major;
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(g.top) + 0.5);
+      ctx.lineTo(w, Math.round(g.top) + 0.5);
+      ctx.stroke();
+    }
     ctx.strokeStyle = major;
     ctx.beginPath();
     ctx.moveTo(GUTTER + 0.5, 0);
     ctx.lineTo(GUTTER + 0.5, plotH);
     ctx.stroke();
 
-    // traces
+    // traces (kept out of the strips of the other signals)
     ctx.save();
     ctx.beginPath();
-    ctx.rect(GUTTER, 0, plotW, plotH);
+    ctx.rect(GUTTER, 0, plotW, extras.length ? eegH : plotH);
     ctx.clip();
     ctx.strokeStyle = trace;
     ctx.lineWidth = 1;
@@ -302,21 +410,81 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       }
     }
     ctx.restore();
+    // extra signals: each at its own rate, on its own scale
+    ctx.save();
+    ctx.strokeStyle = pal.groups.other;
+    ctx.lineWidth = 1.25;
+    ctx.lineJoin = "round";
+    for (let q = 0; q < extras.length; q++) {
+      const g = extraGeom[q];
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(GUTTER, g.top + 1, plotW, g.h - 1);
+      ctx.clip();
+      ctx.strokeStyle = pal.groups.other;
+      ctx.lineWidth = 1.25;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      let pen = false;
+      for (const e of extras[q].parts) {
+        if (!e.points) continue;
+        const cStart = e.start_sample / e.rate, cDur = e.n_samples / e.rate;
+        const timeAt = e.decimated
+          ? (i: number) => cStart + ((Math.floor(i / 2) + 0.5) / (e.points / 2)) * cDur
+          : (i: number) => cStart + i / e.rate;
+        for (let i = 0; i < e.points; i++) {
+          const tt = timeAt(i);
+          if (tt < t0 - 2 / e.rate - cDur / e.points || tt > t1 + 2 / e.rate + cDur / e.points) continue;
+          const x = xOf(tt), y = g.base + e.values[i] * g.scale;
+          if (pen) ctx.lineTo(x, y);
+          else ctx.moveTo(x, y);
+          pen = true;
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
 
     // comment markers
     ctx.font = `600 11px ${css("--font")}`;
+    const rowLabels = [...rows.map((r) => r.label), ...extras.map((x) => x.label)];
     for (const a of annotations) {
+      // A mark about particular channels is drawn on those rows: a band over
+      // its duration and a heavy line at its start. The thin line through the
+      // other rows only shows where in time it is.
+      const on = a.channels?.length ? markRows(a.channels, rowLabels) : null;
+      const col = commentColor(a);
+      if (on && a.duration > 0 && a.onset + a.duration > t0 && a.onset < t1) {
+        const xa = Math.max(GUTTER, xOf(a.onset)), xb = Math.min(w, xOf(a.onset + a.duration));
+        ctx.fillStyle = col + "2e";
+        for (const k of on) ctx.fillRect(xa, rowBox(k).top, Math.max(1, xb - xa), rowBox(k).h);
+      }
       if (a.onset < t0 || a.onset > t1) continue;
       const x = Math.round(xOf(a.onset)) + 0.5;
-      const col = commentColor(a);
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.5;
       ctx.setLineDash([]);
+      if (on) {
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 1;
+      }
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, plotH);
       ctx.stroke();
-      const text = markLabel(a).slice(0, 40);
+      ctx.globalAlpha = 1;
+      if (on) {
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (const k of on) {
+          ctx.moveTo(x, rowBox(k).top + 1);
+          ctx.lineTo(x, rowBox(k).top + rowBox(k).h - 1);
+        }
+        ctx.stroke();
+      }
+      const chans = channelList(a.channels, 2);
+      const text = (chans ? `${markLabel(a).slice(0, 30)} · ${chans}` : markLabel(a)).slice(0, 48);
       const tw = ctx.measureText(text).width + 14;
       ctx.fillStyle = col;
       ctx.beginPath();
@@ -399,7 +567,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       const dv = Math.abs(measure.vB - measure.vA);
       const parts = [measure.label, `Δt ${fmtDt(dt)}`];
       if (dt > 0.005) parts.push(`${(1 / dt).toFixed(1)} Hz`);
-      parts.push(`ΔV ${dv < 10 ? dv.toFixed(1) : Math.round(dv)} µV`);
+      parts.push(mrow.unit ? `Δ ${fmtVal(dv)} ${mrow.unit.trim()}`.trimEnd() : `ΔV ${dv < 10 ? dv.toFixed(1) : Math.round(dv)} µV`);
       const text = parts.join("  ·  ");
       ctx.font = `600 11.5px ${css("--font")}`;
       const tw = ctx.measureText(text).width + 16;
@@ -416,7 +584,6 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.fillText(text, bx + 8, by + 11.5);
       ctx.restore();
     }
-
     // time axis
     ctx.fillStyle = pal.axis;
     ctx.fillRect(0, plotH, w, AXIS);
@@ -435,11 +602,28 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.fillText(fmtTime(study, s, v.timeFormat), x, plotH + AXIS / 2 + 1);
     }
 
+    // Artifact reduction: said on the EEG itself, so a snapshot says it too.
+    const arOn = chunks.filter((c) => c?.ar?.applied);
+    if (arOn.length) {
+      const kinds = [...new Set(arOn.flatMap((c) => c!.ar!.kinds))].map((k) => (k === "ecg" ? "ECG" : k));
+      const text = `Artifact reduction on${kinds.length ? `: ${kinds.join(", ")} removed` : ": nothing removed here"}`;
+      ctx.font = `600 11px ${css("--font")}`;
+      const tw = ctx.measureText(text).width + 16;
+      ctx.fillStyle = pal.candidate;
+      ctx.beginPath();
+      ctx.roundRect(GUTTER + 8, eegH - 26, tw, 20, 6);
+      ctx.fill();
+      ctx.fillStyle = "#0b0f18";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, GUTTER + 16, eegH - 15.5);
+    }
+
     // calibration mark: 10 mm tall, 1 s wide
     if (v.showCalibration && labels.length) {
       const barH = 10 * PX_PER_MM;
       const x = w - 24 - pxPerSec;
-      const y = plotH - 18;
+      const y = eegH - 18; // above the strips of the other signals, whose scale is not in µV
       // A backing box keeps the scale readable over busy traces.
       ctx.font = `600 11px ${css("--font")}`;
       const tw = ctx.measureText(`${v.sensitivity * 10} µV`).width;
@@ -486,7 +670,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     if (x0 < GUTTER || y0 > g.plotH || !g.rows.length) return;
     const v = viewRef.current ?? view;
     const timeAt = (x: number) => v.t + ((x - GUTTER) / (r.width - GUTTER)) * v.timebase;
-    const row = g.rows[Math.min(g.rows.length - 1, Math.max(0, Math.floor(y0 / g.rowH)))];
+    const row = rowUnder(g.rows, y0)!;
     const valAt = (y: number) => (y - row.base) / row.scale;
     let moved = false;
     const move = (ev: MouseEvent) => {
@@ -500,7 +684,7 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       window.removeEventListener("mouseup", up);
       if (!moved) {
         setMeasure(null);
-        onPick(timeAt(x0));
+        onPick(timeAt(x0), row.label);
       }
     };
     window.addEventListener("mousemove", move);
@@ -511,11 +695,18 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   // Touch: tap places the comment cursor, tap and hold starts a comment there,
   // a sideways swipe turns the page, and a two-finger pinch changes the time
   // base (fingers side by side) or the sensitivity (one above the other).
+  // With `measuring` on, a one-finger drag draws a caliper instead of swiping.
   const fingers = useRef(new Map<number, { x: number; y: number }>());
-  const touch = useRef<{ kind: "tap" | "pan" | "pinch" | "done"; x0: number; y0: number; at: number; hold: number; axis: "time" | "amp"; span: number } | null>(null);
+  const touch = useRef<{ kind: "tap" | "pan" | "pinch" | "measure" | "done"; x0: number; y0: number; at: number; hold: number; axis: "time" | "amp"; span: number } | null>(null);
+  // The caliper a finger is drawing: the fixed corner, and the row it is on.
+  const caliper = useRef<{ row: GeomRow; tA: number; vA: number; moved: boolean } | null>(null);
   const span = (axis: "time" | "amp") => {
     const [a, b] = [...fingers.current.values()];
     return Math.max(30, axis === "time" ? Math.abs(a.x - b.x) : Math.abs(a.y - b.y));
+  };
+  const rowAt = (y: number): string | undefined => {
+    const g = geom.current;
+    return rowUnder(g.rows, y)?.label;
   };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.pointerType !== "touch") return;
@@ -533,16 +724,38 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       }
       const v = viewRef.current ?? view;
       const at = v.t + ((x - GUTTER) / (r.width - GUTTER)) * v.timebase;
+      if (measuring && geom.current.rows.length) {
+        // Measure mode: a drag draws a caliper on the channel under the finger.
+        // Landing on a corner of the one already there moves that corner instead.
+        const rows = geom.current.rows;
+        const xOf = (t: number) => GUTTER + ((t - v.t) / v.timebase) * (r.width - GUTTER);
+        const mrow = measure && rows.find((q) => q.label === measure.label);
+        let fixed: { tA: number; vA: number } | null = null;
+        if (measure && mrow) {
+          const dA = Math.hypot(x - xOf(measure.tA), y - (mrow.base + measure.vA * mrow.scale));
+          const dB = Math.hypot(x - xOf(measure.tB), y - (mrow.base + measure.vB * mrow.scale));
+          if (Math.min(dA, dB) <= GRAB_PX) fixed = dA < dB ? { tA: measure.tB, vA: measure.vB } : { tA: measure.tA, vA: measure.vA };
+        }
+        const row = fixed && mrow ? mrow : rowUnder(rows, y)!;
+        caliper.current = { row, ...(fixed ?? { tA: at, vA: (y - row.base) / row.scale }), moved: false };
+        touch.current = { kind: "measure", x0: x, y0: y, at, hold: 0, axis: "time", span: 0 };
+        return;
+      }
       const hold = window.setTimeout(() => {
         if (touch.current?.kind !== "tap") return;
         touch.current.kind = "done";
         navigator.vibrate?.(12);
-        onPick(at);
+        onPick(at, rowAt(y));
         onHold?.(at);
       }, HOLD_MS);
       touch.current = { kind: "tap", x0: x, y0: y, at, hold, axis: "time", span: 0 };
     } else if (fingers.current.size === 2 && g) {
       clearTimeout(g.hold);
+      if (g.kind === "measure" && caliper.current?.moved) {
+        g.kind = "done"; // a second finger ends the drag and leaves the caliper as it is
+        guide.current = null;
+        return;
+      }
       const [a, b] = [...fingers.current.values()];
       g.axis = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y) ? "time" : "amp";
       g.kind = "pinch";
@@ -555,7 +768,15 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     const r = wrap.current!.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     fingers.current.set(e.pointerId, { x, y });
-    if (g.kind === "tap" && Math.hypot(x - g.x0, y - g.y0) > SLOP_PX) {
+    if (g.kind === "measure" && caliper.current) {
+      const c = caliper.current;
+      if (!c.moved && Math.hypot(x - g.x0, y - g.y0) <= SLOP_PX) return;
+      c.moved = true;
+      const v = viewRef.current ?? view;
+      const cx = Math.max(GUTTER, Math.min(r.width, x)), cy = Math.max(0, Math.min(geom.current.plotH, y));
+      guide.current = { x: cx, y: cy };
+      setMeasure({ label: c.row.label, tA: c.tA, vA: c.vA, tB: v.t + ((cx - GUTTER) / (r.width - GUTTER)) * v.timebase, vB: (cy - c.row.base) / c.row.scale });
+    } else if (g.kind === "tap" && Math.hypot(x - g.x0, y - g.y0) > SLOP_PX) {
       clearTimeout(g.hold);
       g.kind = Math.abs(x - g.x0) > Math.abs(y - g.y0) ? "pan" : "done";
     } else if (g.kind === "pinch" && fingers.current.size === 2) {
@@ -573,11 +794,16 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     fingers.current.delete(e.pointerId);
     if (!g) return;
     clearTimeout(g.hold);
-    if (g.kind === "tap") {
+    if (g.kind === "tap" || (g.kind === "measure" && !caliper.current?.moved)) {
       setMeasure(null);
-      onPick(g.at);
+      onPick(g.at, rowAt(g.y0));
     } else if (g.kind === "pan" && last && Math.abs(last.x - g.x0) >= SWIPE_PX) {
       onSwipe?.(last.x < g.x0 ? 1 : -1);
+    }
+    if (g.kind === "measure" || guide.current) {
+      caliper.current = null;
+      guide.current = null;
+      draw();
     }
     if (g.kind !== "pinch" || fingers.current.size === 0) g.kind = "done";
     if (fingers.current.size === 0) touch.current = null;
@@ -585,6 +811,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   const onPointerCancel = (e: React.PointerEvent) => {
     fingers.current.delete(e.pointerId);
     if (touch.current) clearTimeout(touch.current.hold);
+    caliper.current = null;
+    if (guide.current) {
+      guide.current = null;
+      draw();
+    }
     if (fingers.current.size === 0) touch.current = null;
     else if (touch.current) touch.current.kind = "done";
   };

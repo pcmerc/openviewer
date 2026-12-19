@@ -819,6 +819,7 @@ function StudyDetailPane({ study, canReview, onChange, onPatient }: { study: Stu
                 {a.category && <b>{a.category}</b>}
                 {a.category && a.text ? " — " : ""}
                 {a.text}
+                {a.channels?.length ? <span className="faint mono"> [{a.channels.join(", ")}]</span> : null}
               </div>
             </div>
             <div />

@@ -51,6 +51,18 @@ class Patient:
     birth_date: str = ""
 
 
+@dataclass
+class ExtraSignal:
+    """A signal recorded at another rate than the EEG (SpO2, respiration, ...).
+
+    Shown under the EEG in its own unit; not part of montages, filters, trends or detection.
+    """
+
+    label: str
+    unit: str  # as the file gives it, e.g. "%"; "" if unknown
+    rate: float  # samples per second
+
+
 class Recording(ABC):
     """An opened recording. Cheap to create; data is read on demand."""
 
@@ -69,6 +81,11 @@ class Recording(ABC):
     def __init__(self) -> None:
         self.sample_times = []
         self.files = []
+        self.extra: list[ExtraSignal] = []
+
+    def read_extra(self, index: int, start_sample: int, n_samples: int) -> tuple[np.ndarray, int]:
+        """(float32 values of extra signal ``index`` in its own unit, first sample), clipped to available data."""
+        return np.zeros(0, dtype=np.float32), max(0, int(start_sample))
 
     @property
     def waveform_count(self) -> int:

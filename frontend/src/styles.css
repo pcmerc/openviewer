@@ -275,6 +275,16 @@ textarea.input { height: auto; padding: 9px 11px; resize: vertical; min-height: 
 .composer { padding: 14px 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; background: var(--surface); }
 .composer .row { display: flex; gap: 8px; }
 .cat-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chan-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.chan-all { color: var(--text-2); }
+.chan-chip { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 8px; font-family: var(--mono); font-size: 11.5px; }
+.chan-chip svg { margin: 0; }
+.chan-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 2px 8px; max-height: 148px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); font-size: 12px; }
+.chan-list label { display: flex; align-items: center; gap: 5px; min-height: 22px; font-family: var(--mono); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.chan-list .btn { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
+.report-chans { font-family: var(--mono); font-size: .92em; white-space: nowrap; }
+.comment-chans { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+@media (pointer: coarse) { .chan-chip { height: 32px; } .chan-list label { min-height: 34px; } }
 
 /* ---------- settings / admin ---------- */
 .page { flex: 1; overflow: auto; padding: 28px 32px; }
@@ -325,6 +335,7 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius
 .popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; background: var(--surface); border: 1px solid var(--border-2); border-radius: var(--radius); box-shadow: var(--shadow); }
 .popover-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-bottom: 1px solid var(--border); }
 .channels-panel { width: 340px; }
+.channel-list.signals { border-top: 1px solid var(--border); padding-top: 6px; }
 .channel-list { max-height: min(60vh, 520px); overflow: auto; padding: 4px 0; }
 .channel-row { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .channel-row:hover { background: var(--surface-2); }
@@ -924,3 +935,5 @@ body.ov-focus .topbar { display: none; }
 .daily-note .rp-signed { align-items: center; }
 .daily-note .rp-signed > div { flex: 1; }
 @media (pointer: coarse) { .daily-day { min-height: 40px; } }
+.ar-btn { gap: 5px; font-weight: 650; white-space: nowrap; }
+.ar-btn.active { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); border-color: transparent; }

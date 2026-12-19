@@ -187,7 +187,7 @@ export default function Report({ id }: { id: string }) {
                       <span className="report-dot" style={{ background: commentColor(a) }} />
                       {catLabel(a)}
                     </td>
-                    <td className="report-text">{a.text}</td>
+                    <td className="report-text">{a.text}{a.channels?.length ? <span className="report-chans"> [{a.channels.join(", ")}]</span> : null}</td>
                     <td className="mono">{a.duration > 0 ? `${a.duration.toFixed(1)} s` : ""}</td>
                     <td>{a.author}</td>
                   </tr>

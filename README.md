@@ -20,21 +20,23 @@ Many clinicians can review and comment on the same study at the same time.
 | Overview and patient view | An overview above the list counts your queue, unassigned studies, your draft reports, reports to sign, trainee reports waiting for co-signature and reports signed in the last 7 days; click a tile to filter the list. It also shows the median time from a study's arrival to its signed report (last 30 days), the longest-waiting study and each reader's open and signed work. Counts cover only locations you can access. **N EEGs** on a study opens every EEG for that patient (by MRN) that you can see. Save a set of filters under a name (search text is never saved). Tick several studies to assign them to a reader or unassign them at once; each change is audited. |
 | Notifications | The bell in the top bar counts unread notices: a study assigned to you, a study of yours marked STAT, an **@mention** in a comment (type `@` in the comment box to pick a reader who can see the study), a report sent to you to co-sign or returned to you, and a signed report on a study you're assigned to or helped write. Click a notice to open the study (at the comment, for a mention). Notices hold only ids and who acted, are shown only while you can still access the study's location, and are removed after 30 days once read (90 days if unread). In-app only; nothing is emailed. |
 | Formats | LAY/DAT (`.lay` header + raw int16 `.dat`), EDF / EDF+ (incl. annotations), BDF / BDF+ (24-bit EDF). Pluggable reader interface for more. |
+| Other signals | EDF and BDF signals recorded at another rate than the EEG (SpO2 once a second, respiration, a pulse wave) are shown in strips of their own under the EEG, on the same time axis, each in the unit the file gives and with its range printed under the label. A percentage is shown on 90 to 100 unless it goes lower. Calipers measure them in their own unit, a comment can be about one of them, and **Channels** shows or hides each. They are not part of montages, filters, trends, detection or EDF+ export. |
 | Review | Canvas waveform display, playback (smooth scrolling 0.5–8×, or auto-paging: a new page every 1–10 s, waiting for data), timeline scrubber, page indicator and go-to-time, montages (referential, average, double banana, transverse), LFF / HFF / notch, sensitivity, timebase, calibration mark, clock or elapsed time, keyboard shortcuts (press **?** for the full list). Caliper measurement (drag on a channel for Δt, frequency and ΔV). Per-montage channel layout saved in the browser: hide, reorder and per-channel sensitivity. Previous / next comment, of all comments or one category (e.g. only seizures). Saved views (montage, timebase, sensitivity and filters; keys 1–9). Copy a link to the current time for a colleague (it opens only for people with access). Split view (**S**) pins a page beside the current one to compare two times of a recording: page or scrub the pinned side on its own (**[** / **]**), swap the two (**Shift + S**), link them so both move together and keep their gap (also while playing), pin a comment's page from the comments list, and see the pinned page marked on the timeline. A copied link keeps the split. Optional channel colours by hemisphere (left, right, midline, non-EEG). Snapshot of the EEG on screen with scale bars and settings, as PNG or print, anonymous unless the patient details are ticked; snapshots are audited. |
 | Trends | Left/right FFT spectrograms, aEEG (semi-log), alpha/delta ratio, a left-right asymmetry index, suppression ratio, an optional rhythmicity spectrogram (how far each frequency stands above the background, which makes seizures and periodic patterns stand out), and a seizure-burden row once seizures are marked: the share of each stretch marked as seizure, with the total and the worst hour. Seizure burden counts what readers marked (the report's seizure log, comments in a seizure category that have a length, and confirmed candidates), with overlaps counted once; it detects nothing. Choose which rows to show (kept in the browser), hover for the value at a time, click to jump. |
 | Activation and sleep | **Activation** in the toolbar (**M**) opens a panel that marks hyperventilation start and end (**H**), photic stimulation with its flash rate, eyes open and closed (**O**, **Shift + O**) and sleep stages (Awake, N1, N2, N3, REM: **W**, **1**, **2**, **3**, **R**). The keys work only while the panel is open, so a stray key never writes a comment. The marks are ordinary comments in reserved categories, so they are written to the `.lay`, searched and exported like any other comment. The timeline shows the procedures as bands and the stages as a hypnogram, and the usual technologist wording in file comments ("HV start", "Photic 10 Hz", "Eyes closed", "Stage N2") is recognised too. **Activation and sleep** in the Report panel writes what was done and for how long into Findings; what it showed is left to the reader. |
 | Event review | The grid button in the review header (**E**) shows every comment and every open spike or seizure candidate as a small clip of EEG, in the montage, filters and scale you are reading with, with the event marked. Filter by comments or candidates and by category, and choose 5, 10 or 20 second clips. Arrow keys move between clips and **Enter** opens one in the recording. From a clip you can confirm (**Y**) or dismiss (**X**) a candidate, and change the category of a comment you may edit or delete it; the usual rules apply, so other readers' comments stay read-only. Clips load a few at a time as they scroll into view. |
 | Review coverage | OpenViewer keeps track of which stretches of a recording have been on each reader's screen (a page counts once it has been shown for a moment, or played through). The timeline shows what you have read, the eye button in the header shows the share and what other readers have covered, and **U** goes to the next stretch you have not seen. **Start over** clears your own record. It can be turned off in Settings; it records what was displayed, not what was looked at. |
 | Earlier EEGs | The Report panel lists the patient's earlier EEGs: studies with the same MRN, recorded before this one, in locations you can access. In another location the patient's name has to match as well, because two sites can use one number for different people. Pick one to read its signed report (unsigned reports are not shown), see what changed in the standardized findings since then, open it in a new tab, or put the two recordings **side by side** with the same montage, filters and scale. Reading an earlier report is audited against that study. |
-| Tablets and touch | On a touch screen, swipe to turn the page, pinch sideways for seconds per page and up-down for sensitivity, tap to place the comment time and tap-and-hold to write a comment there. Controls grow to finger size, the side panel becomes a drawer on a narrow screen, and the toolbars take fewer rows. **Focus view** (**F**) hides the header and toolbars on any device. Caliper measurement still needs a mouse or trackpad. |
+| Tablets and touch | On a touch screen, swipe to turn the page, pinch sideways for seconds per page and up-down for sensitivity, tap to place the comment time and tap-and-hold to write a comment there. Controls grow to finger size, the side panel becomes a drawer on a narrow screen, and the toolbars take fewer rows. **Focus view** (**F**) hides the header and toolbars on any device. **Measure** in the header (shown on touch screens) turns a one-finger drag into calipers on the channel under the finger: time, frequency and amplitude, with guide lines through the corner being dragged. Drag a corner to adjust it; tap to clear. |
 | Analysis | Power spectrum of the page or a measured stretch (left and right hemisphere means, any single channel, band power table). Scalp maps of band power or voltage at a moment, on the average reference. Spike and seizure **candidates**: an on-demand search of the whole study marks possible events on the trace for a reader to confirm (which adds a comment) or dismiss; reviewed candidates survive a new search. This is an automated screening aid, not validated for diagnosis. Searches and reviews are audited. |
+| Artifact reduction | **AR** in the toolbar (**A**) takes eye movement, muscle and heartbeat out of what is drawn, in every montage. The EEG is separated into components in overlapping 20-second blocks, and a component is removed only if it fits a narrow description: slow and largest by far at Fp1/Fp2 or F7/F8 (eye), most of its power above 25 Hz and spread over a wide band (muscle), or following the ECG channel (heartbeat, when there is one). It needs at least 8 EEG channels. It is an aid for reading through artifact, **not a validated tool: it can leave artifact in and it can remove real activity**, so it is off whenever a study is opened, the EEG and every snapshot say when it is on and what was removed on the page, and the recording is never changed. Anything on a single electrode is left in on purpose, because a pop and a one-electrode spike look the same to it. Spectra, scalp maps, trends, detection, event clips and EDF+ export always use the EEG as recorded. |
 | Montages | Built-in referential, average, double banana, transverse and reduced montages, plus a montage editor: build derivations (channel minus channel, the average, or as recorded) from any starting montage. Saved montages are private; admins can share them with everyone. They apply to any recording that has their channels. |
-| Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. |
+| Comments | Categories (a standard list managed by admins), durations, one-key event marking (**Shift + 1–9** adds a comment with the first nine categories at the clicked time or the middle of the page), author and timestamps; `.lay` write-back; read-only display of comments already in the file. A comment can be **about particular channels**: click a channel and add it in the comment box, or tick channels in **Choose…**. The mark is then drawn on those rows (a heavy line at the start and a band over the duration) with only a thin line through the rest. In another montage it follows the electrodes, so a mark made on F7-T3 shows on F7 and T3 in a referential montage. The channel names are listed with the comment in the panel, event review, report, search and EDF+ export, and go at the end of the text in the study file in brackets (`Spike: phase reversal [F7-T3, T3-T5]`), since the file has no field for them. |
 | Interpretation reports | Write the report beside the EEG: clinical history, technique, findings, impression and clinical correlation, started from templates that admins manage. Insert the study's comments into the findings. The draft is shared by everyone who reviews the study, saves as you type and detects concurrent edits. Signing locks the report, marks the study reviewed and records a SHA-256 of the signed text (checked whenever the report is shown); later changes are addenda. The study list shows draft and signed reports. Every step is audited; report text never goes into the audit log. |
 | Report phrases | Text you write often, kept as phrases with a short code. In a report section, type `.code` and **Space** or **Tab**, or pick from the quote button's list (searchable; phrases can be limited to one section). `[ ]` marks a blank to fill in: the first is selected when the phrase goes in and **F2** moves to the next. Everyone keeps their own phrases (Settings, or **Manage phrases** in the list) and admins keep a shared set for the site; your own phrase wins when the codes match. |
 | Daily reports | A recording that runs past a day (long-term monitoring, ICU) gets a **Daily reports** section in the Report panel: one note per day, cut at midnight on the recording's clock (or at `OV_DAILY_REPORT_HOUR`). Each day shows its date, length and the seizures marked in it, jumps to its start, takes report phrases and can add the day's seizure count. The note is a shared draft, saved as you type, with a warning if a colleague changed it first. An attending signs each day, which locks it (trainees write but do not sign); the signer or an admin can reopen it. **Daily notes** in Findings pulls the days into the final report, and signing the final report freezes them. The days that have a note are also listed, each with its own signature line, in the report PDF and on the printable report, and the search across studies finds them. |
 | Attached documents | Upload reports from other systems (or referral letters, scans) to a study: PDF, Word (.docx), PNG, JPEG or plain text, up to `OV_MAX_DOCUMENT_MB` (default 25). They sit at the top of the study's Report panel; drag files onto it or choose Upload. Anyone who can open the study can download them; clinicians and admins can upload. Only the uploader or an admin can delete one. The type is checked from the file's content and downloads are always attachments. Files are stored in the database (encrypted at rest with it), never in the watched folders, and follow the study if it moves to another folder. Uploads, downloads and deletions are audited without file names. |
-| Video | Video recorded with a study plays in a window over the EEG, in step with it: click the EEG to see that moment, press Space to play both (at 0.5–8×, or sweeping across each page when auto-paging), **V** to show or hide it. A line on the EEG marks the moment on screen, and the timeline shows which stretches have video. MP4 and WebM files found beside the study are streamed as they are; a reader can correct the alignment, for one file or the whole study, and the correction is shared. See [Video](#video). |
+| Video | Video recorded with a study plays in a window over the EEG, in step with it: click the EEG to see that moment, press Space to play both (at 0.5–8×, or sweeping across each page when auto-paging), **V** to show or hide it. A line on the EEG marks the moment on screen, and the timeline shows which stretches have video. MP4 and WebM files found beside the study are streamed as they are; AVI, ASF, WMV, MPEG, MOV and MKV files are converted to MP4 on the server when a reader asks, where that is set up. A reader can correct the alignment, for one file or the whole study, and the correction is shared. See [Video](#video). |
 | Structured findings and seizure log | In the Report panel, **Standardized findings (ACNS)** records the background (symmetry, posterior dominant rhythm, predominant frequency, continuity, voltage, reactivity, variability, anterior-posterior gradient, sleep transients, sporadic epileptiform discharges) and rhythmic and periodic patterns (e.g. LPD+F, GRDA, SI-BIPD with location, frequency, prevalence, duration, evolution and sharpness) from pick-lists in standardized critical care EEG terminology. The **seizure log** lists each seizure (ESz, ECSz, ESE, ECSE, BIRDs or ictal-interictal continuum) with start, end, onset and clinical signs; **From comments** fills it from the study's seizure comments. **Write into Findings** turns it all into sentences. The structured findings are part of the signed content and its SHA-256. |
 | Report PDF | **PDF** in the Report panel (or on the printable page) downloads the interpretation as a PDF: patient and recording details, the report sections, the standardized findings, the seizure log, daily notes with their signatures, the signature with its SHA-256, and addenda. A draft is marked as not signed on every page. The file name holds no patient details; each download is audited (`report.pdf`). |
 | Trainee co-signature | People in a trainee group (`OV_TRAINEE_GROUPS`: residents, fellows) read and write reports like any reader but cannot sign. They **Send for co-signature**, optionally to a named attending, and can recall the report until it is signed. An attending (any reader who is not a trainee) sees it under **To co-sign** on the overview and in the study list, is notified, and then co-signs it (with a statement that becomes part of the signed report), changes the text first, or returns it with a note. The signed report, its PDF and the printable page name both people. The trainee, the time it was sent and the statement are covered by the signature's SHA-256. See [Trainees and co-signature](#trainees-and-co-signature). |
@@ -75,6 +77,7 @@ backend/app/
   formats/        format readers (base interface, LAY/DAT, EDF/BDF)
   layfile.py      .lay parsing and comment-section editing
   eeg.py          montages, filters, decimation, trends
+  artifact.py     artifact reduction for display (eye, muscle, heartbeat)
   burden.py       seizure burden from what readers marked
   coverage.py     review coverage: merging the stretches a reader has seen
   daily.py        daily reports: cutting a long recording into days
@@ -87,6 +90,7 @@ backend/app/
   pdf.py          dependency-free PDF writer; report_pdf.py lays out the report
   documents.py    accepted types and safe names for attached documents
   video.py        video files beside a study: discovery, header parsing, timing
+  video_convert.py  converting video browsers cannot play to MP4 (ffmpeg), and the cache of copies
   scanner.py      polling indexer
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
@@ -264,15 +268,12 @@ two different locations are not followed.
 
 ### Video
 
-Video is read from the study's own folder; nothing is copied or converted.
-OpenViewer offers **MP4** (`.mp4`, `.m4v`; H.264 plays everywhere) and
-**WebM** files, which browsers play as they are. Other video files (AVI,
-ASF, WMV, MPEG, MOV, MKV) are counted and the review screen says they can't
-be played; convert them first, for example:
-
-```
-ffmpeg -i clip.avi -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart clip.mp4
-```
+Video is read from the study's own folder. OpenViewer offers **MP4**
+(`.mp4`, `.m4v`; H.264 plays everywhere) and **WebM** files as they are:
+browsers play them, and nothing is copied. Other video files (AVI, ASF, WMV,
+MPEG, MOV, MKV) are placed on the timeline the same way but have to be
+converted before a browser can play them; see
+[Converting video](#converting-video).
 
 Which files belong to a study:
 
@@ -311,9 +312,69 @@ changed), applies to everyone, survives rescans and can be undone.
 
 Video is streamed with HTTP range requests under the same access rules as
 the study, by an id: file names never appear in URLs, responses or logs.
-Viewing and alignment are audited (`video.view`, `video.align`). Set
-`OV_VIDEO_ENABLED=false` to turn the feature off. Behind a reverse proxy,
-allow long-lived responses and do not buffer them to disk.
+Viewing, conversion and alignment are audited (`video.view`,
+`video.convert`, `video.align`). Set `OV_VIDEO_ENABLED=false` to turn the
+feature off. Behind a reverse proxy, allow long-lived responses and do not
+buffer them to disk.
+
+#### Converting video
+
+Off by default. To turn it on, give the server a folder for the converted
+copies:
+
+```
+OV_VIDEO_CONVERT_DIR=/var/cache/openviewer/video
+```
+
+The release image includes ffmpeg; elsewhere install it (`apt-get install
+ffmpeg`) or point `OV_VIDEO_FFMPEG` at it. When a study has video a browser
+can't play, the review screen says so and a reader chooses **Convert**. The
+files are converted in the background, one at a time, those nearest the
+moment on screen first, and each one appears in the video window when it is
+ready; the reader can keep reading meanwhile. A file that can't be converted
+is reported, and Convert tries it again. The copies are MP4 (H.264, at most
+720 lines, mono AAC sound) with nothing carried over from the original but
+the pictures and the sound. The original files are never changed. Where a
+file has no time in its name or in an index file, the recording time found
+inside it during conversion places it.
+
+| Setting | Default | |
+|---|---|---|
+| `OV_VIDEO_CONVERT_DIR` | *(empty: off)* | Folder for the converted copies. Absolute path, writable by the service. |
+| `OV_VIDEO_CONVERT_CACHE_GB` | `50` | Size of that folder. The least recently watched copies are removed first; a removed copy is converted again when asked for. |
+| `OV_VIDEO_CONVERT_KEEP_DAYS` | `30` | Copies nobody has watched for this long are removed. |
+| `OV_VIDEO_CONVERT_THREADS` | `2` | CPU threads one conversion may use. |
+| `OV_VIDEO_CONVERT_TIMEOUT_SECONDS` | `3600` | Longest one file may take. |
+| `OV_VIDEO_CONVERT_MAX_HOURS` / `_MAX_FILE_GB` | `12` / `4` | Longest and largest copy; the rest of a longer file is left out. |
+| `OV_VIDEO_FFMPEG` | `ffmpeg` | The program to run (name or full path). |
+
+What to know before turning it on:
+
+* **The copies are patient video.** Put the folder on encrypted storage that
+  only the service account can read (the service creates files there
+  readable by itself alone), keep it out of backups that are less protected
+  than the study folders, and count it in your retention policy: a copy
+  stays until nobody has watched it for `OV_VIDEO_CONVERT_KEEP_DAYS`, even
+  if the study or its video file is removed sooner (empty the folder to
+  remove copies at once; they are made again when asked for). File names
+  there are hashes: they do not name a patient, a study or a source file.
+* The container runs with a read-only root filesystem, so the folder must be
+  a mounted volume (see `deploy/docker-compose.prod.yml`). Several servers
+  can share one folder (for example on EFS): each file is converted once,
+  and all of them see when it is ready.
+* Conversion uses CPU. As a guide, with the default two threads on a
+  current server core an hour of 640×480 video took about two minutes and an
+  hour of 1080p about eight (measured on test patterns; camera video is
+  slower). One file is converted at a time per server process, at low
+  priority, so reading stays responsive; size the hosts with that in mind.
+* Source files are untrusted input. ffmpeg runs without a shell, as the
+  service's unprivileged user, reading only the one file handed to it (it is
+  not told the file's name, and network, playlist and script inputs are
+  refused), with a time limit and a size limit. Keep ffmpeg patched: rebuild
+  or pull the image regularly.
+* ffmpeg is separate software under its own licence (GPL as Debian builds
+  it); OpenViewer runs it as a program and does not link to it. Build the
+  image with `--build-arg WITH_FFMPEG=false` to leave it out.
 
 ### Trainees and co-signature
 
@@ -560,7 +621,6 @@ order, depend on getting sample files to validate against:
 * Sleep stages are marked by a reader; there is no automatic staging.
 * Earlier EEGs are matched by MRN (and by name across locations). Studies
   recorded without an MRN are not matched.
-* On touch screens, caliper measurement needs a mouse or trackpad.
 * Daily notes are listed after the report in the PDF and the printable
   report with their own signatures; the final report's signature covers them
   only if they are pulled into Findings with **Daily notes**. A recording
@@ -568,10 +628,22 @@ order, depend on getting sample files to validate against:
   with no start time is cut into 24-hour blocks.
 * Review coverage shows what was on screen, not that it was read. It is kept
   per reader on the server and is not part of the signed report.
-* EDF signals at a different sampling rate from the EEG (e.g. SpO2) are not
-  displayed yet.
-* Video in formats browsers can't play (AVI, ASF, WMV, MPEG) is not converted;
-  it has to be converted to MP4 or WebM before OpenViewer can show it.
+* Artifact reduction has been checked only on synthetic recordings with
+  artifacts of known shape (`tests/test_artifact.py`); it has not been
+  validated on clinical EEG. Heartbeat removal needs an ECG channel, and
+  electrode pops, sweat and movement artifact are not reduced. It costs about
+  0.1 s of one CPU core per 10 seconds of EEG the first time a stretch is
+  shown; results are kept in memory (up to 64 MB per server process).
+* Signals at another rate than the EEG are shown as recorded: no filters, no
+  trends, and they are left out of EDF+ exports. The EEG is taken to be the
+  rate most signals share, so in a file where a few EEG channels were sampled
+  differently those channels appear as other signals, outside the montages.
+* Video conversion is on request, per study: files are not converted ahead
+  of time, so the first reader of a study with AVI, ASF, WMV or MPEG video
+  waits for it. It has been tested with files made by ffmpeg, not with files
+  from EEG recorders; vendor formats that are not standard AVI / ASF / MPEG
+  will fail to convert and are reported as such. A conversion in progress is
+  lost if the server restarts (asking again restarts it).
 * Search matches text as typed (no stemming or synonyms) by scanning comments
   and report text. That is fast for tens of thousands of studies; a very
   large archive would want a PostgreSQL trigram or full-text index.

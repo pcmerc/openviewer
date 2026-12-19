@@ -1,8 +1,9 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, LoaderCircle, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, Ruler, ScanSearch, Eraser, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canConvert, unplayableText } from "../videoConvert";
 import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
 import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
@@ -22,6 +23,7 @@ import VideoPanel from "../components/VideoPanel";
 import ViewsPanel from "../components/ViewsPanel";
 import { Ctl, initials, maskName, PROTOCOL, useToast } from "../components/ui";
 import { useChunks } from "../components/useChunks";
+import { layoutRows } from "../channels";
 import { HFFS, LFFS, PAGE_INTERVALS, SENSITIVITIES, SPEEDS, TIMEBASES, usePrefs, type ViewPreset } from "../prefs";
 import { navigate } from "../router";
 import { CoverageButton, nextUnread, unreadGaps, useCoverage } from "../components/Coverage";
@@ -52,6 +54,12 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [reportTick, setReportTick] = useState(0); // the report was saved: its seizure log may have changed
   const [t, setT] = useState(initialTime ?? 0);
   const [cursor, setCursor] = useState<number | null>(null);
+  // The channel row last clicked, offered in the comment box for a mark about that channel.
+  const [pickedChannel, setPickedChannel] = useState<string | null>(null);
+  const pickAt = useCallback((x: number, label?: string) => {
+    setCursor(x);
+    setPickedChannel(label ?? null);
+  }, []);
   const [playing, setPlaying] = useState(false);
   // On a narrow screen the side panel lies over the EEG, so it starts closed there.
   const [showSide, setShowSide] = useState(() => !!initialPanel || window.innerWidth > NARROW_PX);
@@ -59,6 +67,12 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">(initialPanel ?? "comments");
   const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
   const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
+  // On a touch screen a one-finger drag turns the page; with this on it measures instead.
+  const [measuring, setMeasuring] = useState(false);
+  // Artifact reduction. Not a saved setting: it is off again for every study that is opened,
+  // so nobody reads a cleaned-up recording without having asked for it.
+  const [ar, setAr] = useState(false);
+  const touchScreen = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
   const [analysis, setAnalysis] = useState(false);
   const [plotWidth, setPlotWidth] = useState(1200);
   const [drawTick, setDrawTick] = useState(0);
@@ -80,6 +94,19 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [showKeys, setShowKeys] = useState(false);
   const [videos, setVideos] = useState<StudyVideos | null>(null);
   const toast = useToast();
+  const arAvailable = !!study?.artifact_reduction?.available;
+  const toggleAr = useCallback(() => {
+    if (!study) return;
+    if (!study.artifact_reduction?.available) {
+      toast(`Artifact reduction needs at least ${study.artifact_reduction?.min_channels ?? 8} EEG channels.`, "warn");
+      return;
+    }
+    setAr((on) => {
+      toast(on ? "Artifact reduction off: the EEG as recorded" : "Artifact reduction on. It can remove real activity: check anything that matters with it off.");
+      return !on;
+    });
+  }, [study, toast]);
+  useEffect(() => setAr(false), [id]);
   const loadDetections = useCallback(
     (background = false) => api.detections(id, background).then(setDet).catch(() => {}),
     [id],
@@ -197,9 +224,17 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
 
   // Use the preferred montage if it applies to this recording, else the study's best one.
   const montage = study?.montages.some((m) => m.id === prefs.montage) ? prefs.montage : study?.montages[0]?.id ?? "referential";
+  // The channel rows on screen, in display order: what a channel-specific comment can name.
+  const rowLabels = useMemo(
+    () => [
+      ...layoutRows(labels, prefs.channelLayouts[montage]).map((r) => r.label),
+      ...(study?.extra_signals ?? []).map((s) => s.label).filter((l) => !prefs.hiddenSignals.includes(l)),
+    ],
+    [labels, prefs.channelLayouts, montage, study, prefs.hiddenSignals],
+  );
 
   const maxPoints = Math.min(20000, Math.max(256, Math.ceil((plotWidth * (window.devicePixelRatio || 1)) / 256) * 256 * 2));
-  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev });
+  const { get, version } = useChunks(id, { montage, lff: prefs.lff, hff: prefs.hff, notch: prefs.notch, chunk: tb, maxPoints, rev: montageRev, ar });
 
   // The earlier recording uses the same montage when it has those channels, else its own best one.
   const priorMontage = prior ? (prior.study.montages.some((m) => m.id === montage) ? montage : prior.study.montages[0]?.id ?? "referential") : montage;
@@ -310,10 +345,42 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   // point of the moving page. Auto-paging: a line sweeping across each page.
   const hasVideo = !!videos && videos.items.length > 0;
   // Files that are there but can't be offered: the button explains why instead of opening a window.
-  const videoProblem = !videos || hasVideo ? "" : [
-    videos.unplayable.count ? `${videos.unplayable.count} video file${videos.unplayable.count === 1 ? "" : "s"} with this study can't be played in a browser (${videos.unplayable.types.join(", ")}). Convert to MP4 (H.264) or WebM.` : "",
-    videos.incomplete ? `${videos.incomplete} video file${videos.incomplete === 1 ? " is" : "s are"} still being recorded or can't be read.` : "",
+  // With a study that has playable video the window says the same; the button stays while files can be converted.
+  const convertible = canConvert(videos);
+  const converting = videos?.unplayable.converting ?? 0;
+  const videoProblem = !videos || (hasVideo && !convertible && !converting) ? "" : [
+    unplayableText(videos),
+    videos.incomplete && !hasVideo ? `${videos.incomplete} video file${videos.incomplete === 1 ? " is" : "s are"} still being recorded or can't be read.` : "",
   ].filter(Boolean).join(" ");
+  const convertVideos = useCallback(() => {
+    api.convertVideos(id, cursor ?? t)
+      .then((r) => {
+        setVideos(r);
+        if (r.unplayable.converting) toast("Converting video. Each file appears when it is ready; you can keep reading.", "info");
+      })
+      .catch((e) => toast(e instanceof Error ? e.message : "Could not start converting the video", "warn"));
+  }, [id, cursor, t, toast]);
+  // While files are being converted, look again every few seconds.
+  useEffect(() => {
+    if (!converting) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      api.videos(id, true)
+        .then((r) => {
+          if (!alive) return;
+          setVideos(r);
+          if (!r.unplayable.converting) {
+            if (r.unplayable.failed) toast(`${r.unplayable.failed} video file${r.unplayable.failed === 1 ? "" : "s"} could not be converted.`, "warn");
+            else toast("Video converted.");
+          }
+        })
+        .catch(() => alive && setVideos((v) => (v ? { ...v } : v))); // try again
+    }, 4000);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [id, videos, converting, toast]);
   const videoOpen = hasVideo && prefs.showVideo;
   const videoAnchor = useRef(0);
   const pageShown = useRef(performance.now());
@@ -509,6 +576,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && showProtocol && e.key.toLowerCase() === "o" && study?.can_annotate) mark(e.shiftKey ? PROTOCOL.eyesClosed : PROTOCOL.eyesOpen);
       else if (e.key === "Escape" && showProtocol) setShowProtocol(false);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") setFocus((x) => !x);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "a") toggleAr();
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "e") setShowEvents(true);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "s") (e.shiftKey ? swapPinned : toggleSplit)();
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "[" || e.key === "]") && compareT !== null) pagePinned(e.key === "]" ? 1 : -1);
@@ -538,7 +606,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage, toggleSplit, swapPinned, pagePinned, compareT]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage, toggleSplit, swapPinned, pagePinned, compareT, toggleAr]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -655,6 +723,15 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
         <button className="btn icon" title="Analysis: spectrum and scalp map of this page or a measured stretch" aria-label="Analysis" onClick={() => setAnalysis(true)}>
           <Activity size={17} />
         </button>
+        {touchScreen && (
+          <button
+            className={`btn icon ${measuring ? "active" : ""}`} aria-pressed={measuring} aria-label="Measure by touch"
+            title={measuring ? "Measuring: drag on a channel for time, frequency and amplitude. Drag a corner to adjust it. Tap here to go back to swiping." : "Measure: drag on a channel with one finger for time, frequency and amplitude"}
+            onClick={() => setMeasuring((m) => !m)}
+          >
+            <Ruler size={17} />
+          </button>
+        )}
         <button className="btn icon" title="Snapshot of the EEG on screen, with scale bars" aria-label="Snapshot" onClick={() => setSnapshot(true)}>
           <Camera size={17} />
         </button>
@@ -665,8 +742,13 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
           </button>
         )}
         {videoProblem && (
-          <button className="btn icon" title={videoProblem} aria-label="Video can't be played" onClick={() => toast(videoProblem, "warn")}>
-            <VideoOff size={17} />
+          <button
+            className="btn icon"
+            title={videoProblem + (convertible && !converting ? (videos!.unplayable.failed ? " Click to try again." : " Click to convert.") : "")}
+            aria-label={converting ? "Converting video" : convertible ? "Convert video" : "Video can't be played"}
+            onClick={() => (convertible && !converting ? convertVideos() : toast(videoProblem, converting ? "info" : "warn"))}
+          >
+            {converting ? <LoaderCircle size={17} className="spin" /> : <VideoOff size={17} />}
           </button>
         )}
         <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
@@ -814,6 +896,9 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
               labels={labels}
               layout={prefs.channelLayouts[montage]}
               montageName={montages.find((m) => m.id === montage)?.name ?? montage}
+              signals={study.extra_signals}
+              hiddenSignals={prefs.hiddenSignals}
+              onSignals={(hidden) => setPrefs({ hiddenSignals: hidden })}
               onChange={(l) => {
                 const next = { ...prefs.channelLayouts };
                 if (l) next[montage] = l;
@@ -847,6 +932,19 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
         <Ctl label="LFF" value={prefs.lff} options={LFFS} onChange={(v) => setPrefs({ lff: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} title="Low-frequency filter" />
         <Ctl label="HFF" value={prefs.hff} options={HFFS} onChange={(v) => setPrefs({ hff: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} title="High-frequency filter" />
         <Ctl label="Notch" value={prefs.notch} options={[null, 50, 60]} onChange={(v) => setPrefs({ notch: v })} format={(v) => (v === null ? "Off" : `${v} Hz`)} />
+        <button
+          className={`btn ar-btn ${ar ? "active" : ""}`} aria-pressed={ar} aria-label="Artifact reduction" disabled={!study}
+          title={
+            !arAvailable
+              ? `Artifact reduction needs at least ${study?.artifact_reduction?.min_channels ?? 8} EEG channels`
+              : ar
+                ? "Artifact reduction is on: eye movement, muscle and heartbeat are taken out of what is drawn. It can also take out real activity. Click to see the EEG as recorded (A)."
+                : `Artifact reduction: take eye movement, muscle${study?.artifact_reduction?.ecg ? " and heartbeat" : ""} out of what is drawn. An aid, not a validated tool; the recording is not changed (A).`
+          }
+          onClick={toggleAr}
+        >
+          <Eraser size={14} /> AR{ar ? " on" : ""}
+        </button>
         <div className="spacer" />
         <button className="btn ghost icon" aria-label="Focus view" title="Focus view: only the EEG, no header or toolbar (F)" onClick={() => setFocus(true)}>
           <Maximize2 size={16} />
@@ -956,6 +1054,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                   onSize={() => {}}
                   drawTick={drawTick}
                   layout={priorMontage === montage ? prefs.channelLayouts[montage] : undefined}
+                  hiddenSignals={prefs.hiddenSignals}
                   detections={[]}
                 />
               </div>
@@ -987,11 +1086,12 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                   version={version}
                   annotations={annotations}
                   cursor={cursor}
-                  onPick={setCursor}
+                  onPick={pickAt}
                   onSize={() => {}}
                   drawTick={drawTick}
                   layout={prefs.channelLayouts[montage]}
                   snapRef={snapCompare}
+                  hiddenSignals={prefs.hiddenSignals}
                   detections={openCandidates}
                 />
               </div>
@@ -1019,14 +1119,16 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                 version={version}
                 annotations={annotations}
                 cursor={cursor}
-                onPick={setCursor}
+                onPick={pickAt}
                 onSize={setPlotWidth}
                 drawTick={drawTick}
                 layout={prefs.channelLayouts[montage]}
                 onLabels={setLabels}
                 snapRef={snapMain}
+                hiddenSignals={prefs.hiddenSignals}
                 detections={openCandidates}
                 onMeasure={setMeasured}
+                measuring={measuring}
                 videoTime={videoOpen ? videoTime : undefined}
                 onSwipe={(dir) => seek(viewRef.current.t + dir * tb)}
                 onPinch={(axis, dir) => {
@@ -1073,6 +1175,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                 }}
                 onPause={() => setPlaying(false)}
                 onChanged={setVideos}
+                onConvert={convertible && !converting ? convertVideos : undefined}
                 onClose={() => setPrefs({ showVideo: false })}
               />
             )}
@@ -1118,6 +1221,8 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
             }}
             onPin={(x) => pinAt(x - tb / 2)}
             composerRef={composerRef}
+            rows={rowLabels}
+            pickedChannel={pickedChannel}
           />
         )}
       </div>

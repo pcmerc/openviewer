@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -246,6 +247,7 @@ class Window:
     n_samples: int
     decimated: bool
     total_samples: int
+    ar: list[str] | None = None  # artifact reduction: kinds removed in this window; None if it was not applied
 
 
 def render_window(
@@ -257,7 +259,13 @@ def render_window(
     hff: float | None,
     notch: float | None,
     max_points: int,
+    ar: bool = False,
 ) -> Window:
+    """A window of the recording as it is drawn: montage, then filters, then decimation.
+
+    ``ar``: take artifact out first (see ``artifact.py``), on the channels as
+    recorded, so every montage shows the same cleaned signal.
+    """
     fs = info.sampling_rate
     derivs = montage if isinstance(montage, list) else build_montage(info, montage)
     if not derivs:
@@ -267,12 +275,45 @@ def render_window(
     n = int(round(duration_s * fs))
     raw, first = info.read(max(0, start - pad), n + pad + (start - max(0, start - pad)))
     lead = start - first
+    removed = None
+    if ar:
+        from . import artifact  # here, not at the top: artifact.py uses this module's channel helpers
+
+        if artifact.available(info):
+            raw, removed = artifact.reduce(info, raw, first)
     x = apply_montage(info, raw, derivs)
     x = apply_filters(x, fs, lff, hff, notch)
     x = x[:, max(0, lead): max(0, lead) + n]
     nshown = x.shape[1]
     x, dec = minmax_decimate(x, max_points)
-    return Window([d.label for d in derivs], x, start, nshown, dec, info.sample_count())
+    return Window([d.label for d in derivs], x, start, nshown, dec, info.sample_count(), removed)
+
+
+MAX_EXTRA_SAMPLES = 2_000_000  # per signal and request, whatever the header claims
+
+
+def render_extra(info: Recording, start_s: float, duration_s: float, max_points: int) -> list[dict]:
+    """The recording's extra signals over a window, each at its own rate and in its own unit.
+
+    A window holds the samples whose time falls in [start, start + duration),
+    so consecutive windows neither overlap nor leave a sample out, plus one
+    more so that a line drawn through them reaches the next window.
+    """
+    out = []
+    for k, sig in enumerate(info.extra):
+        first = math.ceil(start_s * sig.rate - 1e-9)
+        n = math.ceil((start_s + duration_s) * sig.rate - 1e-9) - first
+        if n <= 0 or n > MAX_EXTRA_SAMPLES:
+            values, first, n = np.zeros(0, dtype=np.float32), max(0, first), 0
+        else:
+            values, first = info.read_extra(k, first, n + 1)
+        x, dec = minmax_decimate(values[None, :], max_points)
+        out.append({
+            "label": sig.label, "unit": sig.unit, "rate": sig.rate,
+            "start_sample": int(first), "n_samples": int(values.shape[0]),
+            "decimated": dec, "points": int(x.shape[1]), "data": x[0].astype("<f4"),
+        })
+    return out
 
 
 # ---------------------------------------------------------------- trends

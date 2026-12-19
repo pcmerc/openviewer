@@ -148,13 +148,22 @@ export interface StudyVideoFile {
   detected_start: number | null;
   aligned_by: string | null;
   aligned_at: string | null;
+  converted?: boolean; // played from a copy the server converted to MP4
 }
 
 export interface StudyVideos {
   items: StudyVideoFile[];
-  unplayable: { count: number; types: string[] }; // files in a format browsers can't play
+  /** Files in a format browsers can't play, not converted (yet). */
+  unplayable: {
+    count: number;
+    types: string[];
+    convert: boolean; // the server can convert them
+    converting: number; // queued or being converted now
+    failed: number;
+  };
   incomplete: number; // still being recorded, or unreadable
   can_align: boolean;
+  can_convert: boolean;
 }
 
 export type ReviewState = "new" | "in_review" | "reviewed";
@@ -184,7 +193,7 @@ export interface AppNotification {
 export type SearchScope = "comments" | "reports";
 /** One place a search matched. "text" is the passage around the match. */
 export type SearchHit =
-  | { kind: "comment"; id: string; onset: number; category: string; text: string; by: string; origin: "app" | "file" }
+  | { kind: "comment"; id: string; onset: number; category: string; text: string; channels?: string[]; by: string; origin: "app" | "file" }
   | { kind: "report"; section: string; text: string; status: ReportState; by: string }
   | { kind: "addendum"; text: string; by: string; at: string | null }
   | { kind: "daily"; day: number; start: number; text: string; status: "draft" | "signed"; by: string };
@@ -228,6 +237,8 @@ export interface StudyDetail extends StudySummary {
   format: string;
   patient: { name: string; id: string; sex: string; birth_date: string };
   channels: string[];
+  extra_signals: { label: string; unit: string; rate: number }[]; // recorded at another rate; shown under the EEG
+  artifact_reduction: { available: boolean; ecg: boolean; min_channels: number };
   montages: { id: string; name: string; custom: boolean; shared?: boolean; editable?: boolean }[];
   electrodes: { name: string; label: string; eeg: boolean }[];
   sample_times: [number, number][];
@@ -361,6 +372,7 @@ export interface Annotation {
   duration: number;
   category: string;
   text: string;
+  channels: string[]; // channel labels the mark is about; empty: the whole recording at that time
   author: string;
   created_at: string | null;
   updated_at: string | null;
@@ -428,7 +440,22 @@ export interface CustomMontage {
 
 export type MontageInput = Pick<CustomMontage, "name" | "derivations" | "include_other" | "shared">;
 
+/** A signal recorded at another rate than the EEG (SpO2, respiration), in its own unit. */
+export interface ExtraData {
+  label: string;
+  unit: string;
+  rate: number;
+  start_sample: number; // at this signal's own rate
+  n_samples: number;
+  decimated: boolean;
+  points: number;
+  values: Float32Array;
+}
+
 export interface WindowData {
+  /** Artifact reduction, when it was asked for: whether it could be applied and the kinds removed in this window. */
+  ar: { applied: boolean; kinds: string[] } | null;
+  extra: ExtraData[];
   labels: string[];
   start_sample: number;
   n_samples: number;
@@ -654,6 +681,9 @@ export const api = {
     request<StudyVideos>("GET", `/api/studies/${encodeURIComponent(id)}/videos`, undefined, { background }),
   /** Where a <video> element streams the file from (range requests, signed-in session). */
   videoUrl: (id: string, video: string) => `/api/studies/${encodeURIComponent(id)}/videos/${encodeURIComponent(video)}/stream`,
+  /** Convert the study's unplayable video files to MP4, those nearest `near` (seconds) first. */
+  convertVideos: (id: string, near: number | null) =>
+    request<StudyVideos>("POST", `/api/studies/${encodeURIComponent(id)}/videos/convert`, { near }),
   alignVideo: (id: string, video: string, b: { start: number | null; apply_to_all: boolean }) =>
     request<StudyVideos>("PUT", `/api/studies/${encodeURIComponent(id)}/videos/${encodeURIComponent(video)}/align`, b),
   /** The report as a PDF; a plain link, so the browser downloads it. */
@@ -713,26 +743,30 @@ export const api = {
   trends: (id: string) => request<Trends>("GET", `/api/studies/${encodeURIComponent(id)}/trends`),
   async window(
     id: string,
-    p: { start: number; duration: number; montage: string; lff: number | null; hff: number | null; notch: number | null; max_points: number },
+    p: { start: number; duration: number; montage: string; lff: number | null; hff: number | null; notch: number | null; max_points: number; ar?: boolean },
     signal?: AbortSignal,
   ): Promise<WindowData> {
-    const raw = await request<Omit<WindowData, "channels"> & { data: string }>(
+    const raw = await request<Omit<WindowData, "channels" | "extra"> & { data: string; extra?: (Omit<ExtraData, "values"> & { data: string })[] }>(
       "GET",
       `/api/studies/${encodeURIComponent(id)}/data?${qs(p)}`,
       undefined,
       { signal },
     );
-    const { data, ...rest } = raw;
-    return { ...rest, channels: decodeChannels(data, raw.labels.length, raw.points) };
+    const { data, extra, ...rest } = raw;
+    return {
+      ...rest,
+      channels: decodeChannels(data, raw.labels.length, raw.points),
+      extra: (extra ?? []).map(({ data: d, ...e }) => ({ ...e, values: decodeChannels(d, 1, e.points)[0] ?? new Float32Array(0) })),
+    };
   },
 
   annotations: (id: string, background = false) =>
     request<{ items: Annotation[] }>("GET", `/api/studies/${encodeURIComponent(id)}/annotations`, undefined, { background }),
-  createAnnotation: (id: string, a: { onset: number; duration: number; category: string; text: string }) =>
+  createAnnotation: (id: string, a: { onset: number; duration: number; category: string; text: string; channels?: string[] }) =>
     request<{ annotation: Annotation; warning: string | null }>("POST", `/api/studies/${encodeURIComponent(id)}/annotations`, a),
   live: (id: string) =>
     request<{ annotations_rev: number; duration_seconds: number; viewers: string[] }>("GET", `/api/studies/${encodeURIComponent(id)}/live`, undefined, { background: true }),
-  updateAnnotation: (id: string, a: Partial<{ onset: number; duration: number; category: string; text: string; expected_updated_at: string | null }>) =>
+  updateAnnotation: (id: string, a: Partial<{ onset: number; duration: number; category: string; text: string; channels: string[]; expected_updated_at: string | null }>) =>
     request<{ annotation: Annotation; warning: string | null }>("PATCH", `/api/annotations/${encodeURIComponent(id)}`, a),
   deleteAnnotation: (id: string, expected: string | null) =>
     request<{ warning: string | null }>("DELETE", `/api/annotations/${encodeURIComponent(id)}?${qs({ expected_updated_at: expected })}`),

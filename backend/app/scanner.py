@@ -27,6 +27,7 @@ from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
 from .config import get_settings
 from .models import Annotation, Study, StudyDocument, StudyPresence, StudyVideo
+from . import video_convert
 from .video import MANIFEST_SUFFIX, DirListing, is_video, sync_videos
 from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
 
@@ -377,6 +378,7 @@ class Scanner:
         self.last_stats: dict[str, dict[str, int]] = {}
         self._wake = threading.Event()
         self._writeback_tries: dict[str, float] = {}
+        self._cache_swept: float | None = None
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="study-scanner", daemon=True)
@@ -408,6 +410,11 @@ class Scanner:
                     log.exception("location %s: comment write-back retry failed", loc.id)
         self.last_stats = stats
         self.last_run = datetime.now(timezone.utc)
+        # Converted video nobody has watched for a while is removed, conversions or not.
+        now = time.monotonic()
+        if video_convert.enabled() and (self._cache_swept is None or now - self._cache_swept > 3600):
+            self._cache_swept = now
+            video_convert.evict()
 
     def _run(self) -> None:
         engine = self._sf().kw["bind"]

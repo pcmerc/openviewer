@@ -1,6 +1,7 @@
-import { AlertTriangle, Check, Clock, Columns2, FileText, Pencil, RotateCw, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, Clock, Columns2, FileText, Pencil, Plus, RotateCw, Rows3, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type ApiError, type StudyDetail } from "../api";
+import { channelList } from "../channels";
 import { usePrefs } from "../prefs";
 import { fmtTime } from "../time";
 import { categoryColor, commentColor, useToast } from "./ui";
@@ -14,6 +15,8 @@ export default function CommentsPanel({
   onJump,
   onPin,
   composerRef,
+  rows = [],
+  pickedChannel = null,
 }: {
   study: StudyDetail;
   annotations: Annotation[];
@@ -23,6 +26,8 @@ export default function CommentsPanel({
   onJump: (t: number) => void;
   onPin?: (t: number) => void; // show this comment's page beside the current one (split view)
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
+  rows?: string[]; // the channel rows on screen, for a comment about particular channels
+  pickedChannel?: string | null; // the row last clicked on the EEG
 }) {
   const [prefs] = usePrefs();
   const toast = useToast();
@@ -32,6 +37,13 @@ export default function CommentsPanel({
   // (and the study file) with a finding nobody chose.
   const [category, setCategory] = useState("");
   const [text, setText] = useState("");
+  // Channels the comment is about. Empty: the whole recording at that time.
+  const [channels, setChannels] = useState<string[]>([]);
+  const [choosing, setChoosing] = useState(false);
+  // Kept in the order of the rows on screen, whatever order they were picked in.
+  const rowOrder = (c: string) => (rows.indexOf(c) < 0 ? rows.length : rows.indexOf(c));
+  const toggleChannel = (c: string) =>
+    setChannels((l) => (l.includes(c) ? l.filter((x) => x !== c) : [...l, c].sort((a, b) => rowOrder(a) - rowOrder(b))));
   // @mention suggestions: readers who can see this study, loaded on the first "@".
   const [readers, setReaders] = useState<{ id: string; name: string; me: boolean }[] | null>(null);
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
@@ -72,6 +84,7 @@ export default function CommentsPanel({
       setCategory(editing.category);
       setText(editing.text);
       setDuration(editing.duration);
+      setChannels(editing.channels ?? []);
     }
   }, [editing]);
 
@@ -87,7 +100,7 @@ export default function CommentsPanel({
     if (!text.trim() && !category) return;
     setBusy(true);
     try {
-      const body = { onset: Math.max(0, at), duration, category, text: text.trim() };
+      const body = { onset: Math.max(0, at), duration, category, text: text.trim(), channels };
       const r = editing
         ? await api.updateAnnotation(editing.id, { ...body, expected_updated_at: editing.updated_at })
         : await api.createAnnotation(study.id, body);
@@ -96,6 +109,8 @@ export default function CommentsPanel({
       setText("");
       setCategory("");
       setDuration(0);
+      setChannels([]);
+      setChoosing(false);
       setEditing(null);
       reload();
     } catch (e) {
@@ -173,6 +188,11 @@ export default function CommentsPanel({
                 {a.category && a.text ? " — " : ""}
                 {a.text}
               </div>
+              {a.channels?.length > 0 && (
+                <div className="comment-chans" title={`About ${a.channels.length === 1 ? "this channel" : "these channels"}: ${a.channels.join(", ")}`}>
+                  <Rows3 size={11} /> {channelList(a.channels, 4)}
+                </div>
+              )}
               <div className="t" style={{ marginTop: 3 }}>{a.author}</div>
             </div>
             <div className="actions" onClick={(e) => e.stopPropagation()}>
@@ -200,7 +220,7 @@ export default function CommentsPanel({
             <span className="faint mono" style={{ fontSize: 12, display: "flex", gap: 5, alignItems: "center" }}>
               <Clock size={12} /> {fmtTime(study, at, prefs.timeFormat, 1)}
               {editing && (
-                <button className="btn ghost icon sm" aria-label="Cancel edit" onClick={() => { setEditing(null); setText(""); setCategory(""); setDuration(0); }}>
+                <button className="btn ghost icon sm" aria-label="Cancel edit" onClick={() => { setEditing(null); setText(""); setCategory(""); setDuration(0); setChannels([]); setChoosing(false); }}>
                   <X size={14} />
                 </button>
               )}
@@ -267,6 +287,39 @@ export default function CommentsPanel({
                 </button>
               ))}
               <span className="faint">They'll get a notification.</span>
+            </div>
+          )}
+          {(rows.length > 0 || channels.length > 0) && (
+            <div className="chan-pick">
+              <span className="faint">Channels</span>
+              {channels.length === 0 && <span className="chan-all">All</span>}
+              {channels.map((c) => (
+                <button key={c} className="chip on chan-chip" title="Remove this channel from the comment" aria-label={`Remove ${c}`} onClick={() => toggleChannel(c)}>
+                  {c} <X size={11} />
+                </button>
+              ))}
+              {pickedChannel && !channels.includes(pickedChannel) && channels.length < 64 && (
+                <button className="chip chan-chip" title="Make this a comment about the channel you clicked" aria-label={`Add ${pickedChannel}`} onClick={() => toggleChannel(pickedChannel)}>
+                  <Plus size={11} /> {pickedChannel}
+                </button>
+              )}
+              {rows.length > 0 && (
+                <button className={`btn ghost sm ${choosing ? "active" : ""}`} aria-expanded={choosing} onClick={() => setChoosing((x) => !x)}>
+                  {choosing ? "Done" : "Choose…"}
+                </button>
+              )}
+            </div>
+          )}
+          {choosing && (
+            <div className="chan-list" role="group" aria-label="Channels this comment is about">
+              {rows.map((c) => (
+                <label key={c}>
+                  <input type="checkbox" checked={channels.includes(c)} onChange={() => toggleChannel(c)} /> {c}
+                </label>
+              ))}
+              {channels.length > 0 && (
+                <button className="btn ghost sm" onClick={() => setChannels([])}>All channels</button>
+              )}
             </div>
           )}
           <div className="row" style={{ alignItems: "center" }}>

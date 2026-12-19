@@ -12,12 +12,19 @@ export default function ChannelsPanel({
   montageName,
   onChange,
   onClose,
+  signals = [],
+  hiddenSignals = [],
+  onSignals,
 }: {
   labels: string[];
   layout?: ChannelLayout;
   montageName: string;
   onChange: (l: ChannelLayout | undefined) => void;
   onClose: () => void;
+  /** Signals recorded at another rate (SpO2, respiration): shown or hidden, the same in every montage. */
+  signals?: { label: string; unit: string; rate: number }[];
+  hiddenSignals?: string[];
+  onSignals?: (hidden: string[]) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const cur = layout ?? EMPTY;
@@ -95,6 +102,26 @@ export default function ChannelsPanel({
           </div>
         ))}
       </div>
+      {signals.length > 0 && (
+        <div className="channel-list signals">
+          <div className="faint" style={{ fontSize: 11.5, padding: "2px 4px 4px" }}>Other signals, shown under the EEG in their own unit</div>
+          {signals.map((s) => {
+            const off = hiddenSignals.includes(s.label);
+            return (
+              <div key={s.label} className={`channel-row ${off ? "off" : ""}`}>
+                <button
+                  className="btn ghost icon sm" aria-label={off ? `Show ${s.label}` : `Hide ${s.label}`} title={off ? "Show" : "Hide"}
+                  onClick={() => onSignals?.(off ? hiddenSignals.filter((x) => x !== s.label) : [...hiddenSignals, s.label])}
+                >
+                  {off ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+                <span className="mono name">{s.label}</span>
+                <span className="faint" style={{ fontSize: 11.5 }}>{s.unit ? `${s.unit} · ` : ""}{s.rate >= 1 ? `${+s.rate.toFixed(1)} Hz` : `every ${+(1 / s.rate).toFixed(1)} s`}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div className="faint" style={{ fontSize: 11.5, padding: "8px 12px" }}>Saved for this montage in this browser.</div>
     </div>
   );

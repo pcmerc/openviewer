@@ -9,6 +9,7 @@ export interface ChunkParams {
   chunk: number; // seconds per chunk
   maxPoints: number;
   rev?: number; // bump to refetch when a saved montage's definition changes
+  ar?: boolean; // artifact reduction
 }
 
 interface Entry {
@@ -28,7 +29,7 @@ const MAX_ENTRIES = 40;
 export function useChunks(studyId: string, p: ChunkParams) {
   const cache = useRef(new Map<string, Entry>());
   const [version, setVersion] = useState(0);
-  const keyBase = `${p.montage}|${p.lff}|${p.hff}|${p.notch}|${p.chunk}|${p.maxPoints}|${p.rev ?? 0}`;
+  const keyBase = `${p.montage}|${p.lff}|${p.hff}|${p.notch}|${p.chunk}|${p.maxPoints}|${p.rev ?? 0}|${p.ar ? 1 : 0}`;
 
   useEffect(() => {
     cache.current.clear();
@@ -48,7 +49,7 @@ export function useChunks(studyId: string, p: ChunkParams) {
         e = { ...(e ?? {}), loading: true, error: false, fetchedAt: Date.now() };
         c.set(key, e);
         api
-          .window(studyId, { start: k * p.chunk, duration: p.chunk, montage: p.montage, lff: p.lff, hff: p.hff, notch: p.notch, max_points: p.maxPoints })
+          .window(studyId, { start: k * p.chunk, duration: p.chunk, montage: p.montage, lff: p.lff, hff: p.hff, notch: p.notch, max_points: p.maxPoints, ar: p.ar || undefined })
           .then((d) => {
             c.set(key, { data: d, fetchedAt: Date.now() });
             if (c.size > MAX_ENTRIES) c.delete(c.keys().next().value!);
@@ -61,7 +62,7 @@ export function useChunks(studyId: string, p: ChunkParams) {
       }
       return e.data;
     },
-    [keyBase, studyId, p.chunk, p.montage, p.lff, p.hff, p.notch, p.maxPoints],
+    [keyBase, studyId, p.chunk, p.montage, p.lff, p.hff, p.notch, p.maxPoints, p.ar],
   );
 
   const isLoading = useCallback(
