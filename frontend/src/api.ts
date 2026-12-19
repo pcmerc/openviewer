@@ -148,13 +148,22 @@ export interface StudyVideoFile {
   detected_start: number | null;
   aligned_by: string | null;
   aligned_at: string | null;
+  converted?: boolean; // played from a copy the server converted to MP4
 }
 
 export interface StudyVideos {
   items: StudyVideoFile[];
-  unplayable: { count: number; types: string[] }; // files in a format browsers can't play
+  /** Files in a format browsers can't play, not converted (yet). */
+  unplayable: {
+    count: number;
+    types: string[];
+    convert: boolean; // the server can convert them
+    converting: number; // queued or being converted now
+    failed: number;
+  };
   incomplete: number; // still being recorded, or unreadable
   can_align: boolean;
+  can_convert: boolean;
 }
 
 export type ReviewState = "new" | "in_review" | "reviewed";
@@ -672,6 +681,9 @@ export const api = {
     request<StudyVideos>("GET", `/api/studies/${encodeURIComponent(id)}/videos`, undefined, { background }),
   /** Where a <video> element streams the file from (range requests, signed-in session). */
   videoUrl: (id: string, video: string) => `/api/studies/${encodeURIComponent(id)}/videos/${encodeURIComponent(video)}/stream`,
+  /** Convert the study's unplayable video files to MP4, those nearest `near` (seconds) first. */
+  convertVideos: (id: string, near: number | null) =>
+    request<StudyVideos>("POST", `/api/studies/${encodeURIComponent(id)}/videos/convert`, { near }),
   alignVideo: (id: string, video: string, b: { start: number | null; apply_to_all: boolean }) =>
     request<StudyVideos>("PUT", `/api/studies/${encodeURIComponent(id)}/videos/${encodeURIComponent(video)}/align`, b),
   /** The report as a PDF; a plain link, so the browser downloads it. */

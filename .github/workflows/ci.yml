@@ -69,6 +69,9 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
       - run: pip install --require-hashes -r requirements-dev.txt
+      # The video conversion tests run ffmpeg, and are skipped without it.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Tests (SQLite)
         run: python -m pytest -q
       - name: Tests (PostgreSQL)

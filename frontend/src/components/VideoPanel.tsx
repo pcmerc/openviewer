@@ -1,6 +1,7 @@
 import { Crosshair, Maximize2, SkipBack, SkipForward, TriangleAlert, Video, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type StudyDetail, type StudyVideoFile, type StudyVideos } from "../api";
+import { unplayableText } from "../videoConvert";
 import type { VideoBox } from "../prefs";
 import { fmtHMS, fmtTime } from "../time";
 import { useToast } from "./ui";
@@ -31,7 +32,7 @@ function fileLabel(f: StudyVideoFile, all: StudyVideoFile[]): string {
  * playing, it runs at the EEG's speed and is nudged back when it drifts.
  */
 export default function VideoPanel({
-  study, data, timeRef, playing, rate, cursor, timeFormat, muted, box, onBox, onMuted, onJump, onPause, onChanged, onClose,
+  study, data, timeRef, playing, rate, cursor, timeFormat, muted, box, onBox, onMuted, onJump, onPause, onChanged, onConvert, onClose,
 }: {
   study: StudyDetail;
   data: StudyVideos;
@@ -47,6 +48,8 @@ export default function VideoPanel({
   onJump: (t: number) => void;
   onPause: () => void;
   onChanged: (d: StudyVideos) => void;
+  /** Start converting the files browsers can't play; absent when there is nothing to start. */
+  onConvert?: () => void;
   onClose: () => void;
 }) {
   const toast = useToast();
@@ -241,9 +244,7 @@ export default function VideoPanel({
   const prev = [...placed].reverse().find((f) => f.start + (f.duration ?? 0) <= vt);
   const none = !current && !aligning;
   const problems = [
-    data.unplayable.count
-      ? `${data.unplayable.count} video file${data.unplayable.count === 1 ? "" : "s"} can't be played in a browser (${data.unplayable.types.join(", ")}). Convert to MP4 (H.264) or WebM.`
-      : "",
+    unplayableText(data),
     data.incomplete ? `${data.incomplete} video file${data.incomplete === 1 ? " is" : "s are"} still being recorded or can't be read.` : "",
   ].filter(Boolean);
 
@@ -329,6 +330,7 @@ export default function VideoPanel({
               </div>
             )}
             {problems.map((p) => <div key={p} className="faint vp-problem">{p}</div>)}
+            {onConvert && <button className="btn sm" onClick={onConvert}>{data.unplayable.failed ? "Try converting again" : "Convert video"}</button>}
           </div>
         )}
       </div>

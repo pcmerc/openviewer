@@ -173,7 +173,8 @@ def test_videos_found_timed_streamed_and_aligned(client, monkeypatch):
     a, b = r["items"]
     assert [(v["start"], v["duration"], v["source"], v["type"], v["codec"]) for v in (a, b)] == [
         (30.0, 60.0, "name", "video/mp4", "avc1"), (90.0, 45.0, "name", "video/mp4", "avc1")]
-    assert r["unplayable"] == {"count": 1, "types": ["avi"]} and r["incomplete"] == 1 and r["can_align"]
+    assert r["unplayable"] == {"count": 1, "types": ["avi"], "convert": False, "converting": 0, "failed": 0}
+    assert r["incomplete"] == 1 and r["can_align"] and r["can_convert"] is False
     assert "alpha" not in json.dumps(r)  # no file names leave the server
 
     # Whole file, a range, the tail, and a range past the end.

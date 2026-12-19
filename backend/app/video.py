@@ -13,8 +13,10 @@ When each file starts, first match wins: the index file, a date and time in
 the file name, the recording time stored inside the file. A reader's saved
 alignment overrides all of them.
 
-Only MP4 and WebM are served: browsers play them as they are. Other video
-types are counted so the UI can say why they are not offered.
+MP4 and WebM are served as they are: browsers play them. Other video types
+are placed on the timeline the same way, and can be converted to MP4 on
+request where that is set up (``video_convert``); otherwise they are counted
+so the UI can say why they are not offered.
 
 Video files are untrusted input: headers are parsed with bounds on every
 size, and nothing here logs a file name (they often contain patient names).
@@ -43,12 +45,12 @@ from .models import Study, StudyVideo
 log = logging.getLogger("openviewer.video")
 
 PLAYABLE = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
-# Recognised as video, but browsers cannot play them.
+# Recognised as video, but browsers cannot play them; these need converting.
 OTHER = frozenset({".avi", ".asf", ".wmv", ".mpg", ".mpeg", ".mov", ".mkv", ".m2t", ".m2ts"})
 MANIFEST_SUFFIX = ".video.json"
 MANIFEST_MAX_BYTES = 1024 * 1024
 MAX_VIDEOS = 5000  # per study
-INDEX_VERSION = 1  # bump to make every study's videos be read again
+INDEX_VERSION = 2  # bump to make every study's videos be read again
 
 _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
 _WEBM_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
@@ -495,9 +497,11 @@ def sync_videos(db: Session, loc: Location, study: Study, study_path: str, dirs:
             row = rows[name] = StudyVideo(study_id=study.id, name=name)
             db.add(row)
         if content_type(name) is None:
+            if row.size != size or row.mtime_ns != mtime or row.status != "unsupported":
+                # A new file: what a conversion of the old one found no longer holds.
+                row.duration, row.codec, row.meta_created = None, "", None
             row.status, row.size, row.mtime_ns = "unsupported", size, mtime
-            continue
-        if row.size != size or row.mtime_ns != mtime or row.status in (None, "", "unsupported"):
+        elif row.size != size or row.mtime_ns != mtime or row.status in (None, "", "unsupported"):
             path = os.path.join(d, *name.split("/"))
             p = probe(path) if loc.contains(path) and not os.path.islink(path) else Probe()
             row.status, row.duration, row.codec, row.meta_created = p.status, p.duration, p.codec, p.created
@@ -514,7 +518,7 @@ def sync_videos(db: Session, loc: Location, study: Study, study_path: str, dirs:
         if start is None and timeline is not None and row.meta_created is not None:
             created = row.meta_created if row.meta_created.tzinfo else row.meta_created.replace(tzinfo=timezone.utc)
             start, source = timeline.elapsed(created.astimezone(tz).replace(tzinfo=None)), "metadata"
-        if start is None and len(playable) == 1:
+        if start is None and (len(playable) == 1 if content_type(name) else len(names) == 1):
             start, source = 0.0, "assumed"  # a study's only video: taken to start with the recording
         row.detected_start = start
         row.start_source = source if start is not None else ""
@@ -526,3 +530,15 @@ def sync_videos(db: Session, loc: Location, study: Study, study_path: str, dirs:
 
 def effective_start(v: StudyVideo) -> float | None:
     return v.manual_start if v.manual_start is not None else v.detected_start
+
+
+def start_from_metadata(loc: Location, study: Study, created: datetime, tz_name: str) -> float | None:
+    """Where a file recorded at ``created`` (UTC) starts, in seconds from the start of the recording."""
+    path = os.path.join(loc.path, study.rel_path)
+    try:
+        rec = open_recording(path, loc.contains)
+        timeline = Timeline(rec.test_date, rec.test_time, rec.sample_times, rec.sampling_rate, study.duration_seconds or 0)
+        created = created if created.tzinfo else created.replace(tzinfo=timezone.utc)
+        return timeline.elapsed(created.astimezone(zone(tz_name)).replace(tzinfo=None))
+    except (FormatError, OSError, UnicodeError, ValueError):
+        return None

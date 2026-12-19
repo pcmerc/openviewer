@@ -32,6 +32,10 @@ RUN /opt/venv/bin/pip install --require-hashes --only-binary=:all: -r /tmp/requi
 FROM ${PYTHON_IMAGE}
 ARG VERSION=dev
 ARG REVISION=
+# ffmpeg converts video that browsers cannot play (off until OV_VIDEO_CONVERT_DIR
+# is set). It is a separate program under its own licence (GPL, as Debian builds
+# it). For an image without it: --build-arg WITH_FFMPEG=false
+ARG WITH_FFMPEG=true
 LABEL org.opencontainers.image.title="OpenViewer" \
       org.opencontainers.image.description="Web-based EEG study review with SSO, trends and collaborative comments" \
       org.opencontainers.image.source="https://github.com/pcmerc/openviewer" \
@@ -43,6 +47,7 @@ LABEL org.opencontainers.image.title="OpenViewer" \
 # drop the system pip: nothing is installed at runtime.
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
+ && if [ "$WITH_FFMPEG" = "true" ]; then apt-get install -y --no-install-recommends ffmpeg; fi \
  && rm -rf /var/lib/apt/lists/* \
  && python -m pip uninstall -y pip \
  && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin openviewer

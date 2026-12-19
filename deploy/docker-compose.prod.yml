@@ -22,6 +22,11 @@ x-openviewer: &openviewer
     # Study shares (NFS / SMB / EFS) mounted on the host. Use :ro unless a
     # location has allow_comment_writeback enabled.
     - /mnt/eeg:/mnt/eeg
+    # Only with OV_VIDEO_CONVERT_DIR=/var/cache/openviewer/video: where converted
+    # copies of video are kept. They are patient video: use an encrypted disk,
+    # and make the folder writable by uid 10001 and by no one else
+    # (chown 10001 /srv/openviewer/video && chmod 700 /srv/openviewer/video).
+    # - /srv/openviewer/video:/var/cache/openviewer/video
 
 services:
   migrate:

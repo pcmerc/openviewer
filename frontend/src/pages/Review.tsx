@@ -1,8 +1,9 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, Ruler, ScanSearch, Eraser, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, LoaderCircle, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, Ruler, ScanSearch, Eraser, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canConvert, unplayableText } from "../videoConvert";
 import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
 import AnalysisDialog from "../components/AnalysisDialog";
 import ChannelsPanel from "../components/ChannelsPanel";
@@ -344,10 +345,42 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   // point of the moving page. Auto-paging: a line sweeping across each page.
   const hasVideo = !!videos && videos.items.length > 0;
   // Files that are there but can't be offered: the button explains why instead of opening a window.
-  const videoProblem = !videos || hasVideo ? "" : [
-    videos.unplayable.count ? `${videos.unplayable.count} video file${videos.unplayable.count === 1 ? "" : "s"} with this study can't be played in a browser (${videos.unplayable.types.join(", ")}). Convert to MP4 (H.264) or WebM.` : "",
-    videos.incomplete ? `${videos.incomplete} video file${videos.incomplete === 1 ? " is" : "s are"} still being recorded or can't be read.` : "",
+  // With a study that has playable video the window says the same; the button stays while files can be converted.
+  const convertible = canConvert(videos);
+  const converting = videos?.unplayable.converting ?? 0;
+  const videoProblem = !videos || (hasVideo && !convertible && !converting) ? "" : [
+    unplayableText(videos),
+    videos.incomplete && !hasVideo ? `${videos.incomplete} video file${videos.incomplete === 1 ? " is" : "s are"} still being recorded or can't be read.` : "",
   ].filter(Boolean).join(" ");
+  const convertVideos = useCallback(() => {
+    api.convertVideos(id, cursor ?? t)
+      .then((r) => {
+        setVideos(r);
+        if (r.unplayable.converting) toast("Converting video. Each file appears when it is ready; you can keep reading.", "info");
+      })
+      .catch((e) => toast(e instanceof Error ? e.message : "Could not start converting the video", "warn"));
+  }, [id, cursor, t, toast]);
+  // While files are being converted, look again every few seconds.
+  useEffect(() => {
+    if (!converting) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      api.videos(id, true)
+        .then((r) => {
+          if (!alive) return;
+          setVideos(r);
+          if (!r.unplayable.converting) {
+            if (r.unplayable.failed) toast(`${r.unplayable.failed} video file${r.unplayable.failed === 1 ? "" : "s"} could not be converted.`, "warn");
+            else toast("Video converted.");
+          }
+        })
+        .catch(() => alive && setVideos((v) => (v ? { ...v } : v))); // try again
+    }, 4000);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [id, videos, converting, toast]);
   const videoOpen = hasVideo && prefs.showVideo;
   const videoAnchor = useRef(0);
   const pageShown = useRef(performance.now());
@@ -709,8 +742,13 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
           </button>
         )}
         {videoProblem && (
-          <button className="btn icon" title={videoProblem} aria-label="Video can't be played" onClick={() => toast(videoProblem, "warn")}>
-            <VideoOff size={17} />
+          <button
+            className="btn icon"
+            title={videoProblem + (convertible && !converting ? (videos!.unplayable.failed ? " Click to try again." : " Click to convert.") : "")}
+            aria-label={converting ? "Converting video" : convertible ? "Convert video" : "Video can't be played"}
+            onClick={() => (convertible && !converting ? convertVideos() : toast(videoProblem, converting ? "info" : "warn"))}
+          >
+            {converting ? <LoaderCircle size={17} className="spin" /> : <VideoOff size={17} />}
           </button>
         )}
         <button className="btn icon" title="Study report" aria-label="Study report" onClick={() => navigate(`/report/${study.id}`)}>
@@ -1137,6 +1175,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                 }}
                 onPause={() => setPlaying(false)}
                 onChanged={setVideos}
+                onConvert={convertible && !converting ? convertVideos : undefined}
                 onClose={() => setPrefs({ showVideo: false })}
               />
             )}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -120,6 +121,18 @@ class Settings(BaseSettings):
     # recording time stored inside video files, which is in UTC. Empty: the
     # server's own zone. A location can override it in the locations file.
     timezone: str = ""
+    # Convert video browsers cannot play (AVI, ASF, WMV, MPEG, ...) to MP4, on a
+    # reader's request. Off until this names a writable folder for the converted
+    # copies; needs ffmpeg. The copies are patient video: protect the folder like
+    # the study folders.
+    video_convert_dir: str = ""
+    video_ffmpeg: str = "ffmpeg"  # program name or full path
+    video_convert_timeout_seconds: int = 3600  # longest one file may take
+    video_convert_threads: int = 2  # CPU threads ffmpeg may use
+    video_convert_cache_gb: float = 50.0  # least recently watched copies go first
+    video_convert_keep_days: int = 30  # copies not watched for this long are removed
+    video_convert_max_hours: float = 12.0  # longest converted copy; the rest of a file is left out
+    video_convert_max_file_gb: float = 4.0  # largest converted copy
 
     # ---- Development-only login (never in production) ----
     dev_auth_enabled: bool = False
@@ -157,6 +170,12 @@ class Settings(BaseSettings):
                 ZoneInfo(self.timezone)
             except (ZoneInfoNotFoundError, ValueError, OSError):
                 raise ValueError(f"OV_TIMEZONE: unknown time zone {self.timezone!r}") from None
+        if self.video_convert_dir and not os.path.isabs(self.video_convert_dir):
+            raise ValueError("OV_VIDEO_CONVERT_DIR must be an absolute path")
+        for name in ("video_convert_timeout_seconds", "video_convert_threads", "video_convert_cache_gb",
+                     "video_convert_keep_days", "video_convert_max_hours", "video_convert_max_file_gb"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"OV_{name.upper()} must be greater than 0")
         if "\\n" in self.jwt_public_key:  # PEM passed through a single-line env var
             self.jwt_public_key = self.jwt_public_key.replace("\\n", "\n")
         bad = [a for a in self.jwt_algorithms if a not in ASYMMETRIC_ALGORITHMS]
