@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 export type Route =
   | { name: "studies" }
-  | { name: "review"; id: string; t?: number; panel?: "report" }
+  | { name: "review"; id: string; t?: number; panel?: "report"; pin?: number }
   | { name: "report"; id: string }
   | { name: "search" }
   | { name: "settings" }
@@ -14,7 +14,11 @@ export function parse(path: string, search = ""): Route {
   if (m) {
     const q = new URLSearchParams(search);
     const t = Number(q.get("t"));
-    return { name: "review", id: m[1], t: Number.isFinite(t) && t > 0 ? t : undefined, panel: q.get("panel") === "report" ? "report" : undefined };
+    const pin = q.has("pin") ? Number(q.get("pin")) : NaN; // split view: the page pinned beside the current one
+    return {
+      name: "review", id: m[1], t: Number.isFinite(t) && t > 0 ? t : undefined, panel: q.get("panel") === "report" ? "report" : undefined,
+      pin: Number.isFinite(pin) && pin >= 0 ? pin : undefined,
+    };
   }
   const r = /^\/report\/([0-9a-f-]{36})\/?$/.exec(path);
   if (r) return { name: "report", id: r[1] };

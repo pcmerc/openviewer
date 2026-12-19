@@ -1,6 +1,6 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
@@ -39,7 +39,7 @@ function fmtGap(d: number): string {
   return a < 0.5 ? "same time as pinned" : `${txt} ${d > 0 ? "after" : "before"} pinned`;
 }
 
-export default function Review({ id, initialTime, initialPanel }: { id: string; initialTime?: number; initialPanel?: "report" }) {
+export default function Review({ id, initialTime, initialPanel, initialPin }: { id: string; initialTime?: number; initialPanel?: "report"; initialPin?: number }) {
   const [prefs, setPrefs] = usePrefs();
   const [study, setStudy] = useState<StudyDetail | null>(null);
   const [err, setErr] = useState("");
@@ -69,7 +69,8 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const [editMontage, setEditMontage] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [showViews, setShowViews] = useState(false);
-  const [compareT, setCompareT] = useState<number | null>(null); // split view: the pinned page's start
+  const [compareT, setCompareT] = useState<number | null>(initialPin ?? null); // split view: the pinned page's start
+  const [linked, setLinked] = useState(false); // split view: the pinned page moves with the current one, keeping the gap
   const [snapshot, setSnapshot] = useState(false);
   const snapMain = useRef<SnapshotFn | null>(null);
   const snapCompare = useRef<SnapshotFn | null>(null);
@@ -256,7 +257,12 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   viewRef.current = { ...view, t: playing ? viewRef.current.t : t };
   const compareView: EegView = { ...view, t: compareT ?? 0 };
   const compareRef = useRef<EegView>(compareView);
-  compareRef.current = compareView;
+  const linkOn = linked && compareT !== null;
+  compareRef.current = { ...compareView, t: playing && linkOn ? compareRef.current.t : compareT ?? 0 };
+  const linkRef = useRef(linkOn);
+  linkRef.current = linkOn;
+  const pinRef = useRef(compareT);
+  pinRef.current = compareT;
   const priorView: EegView = { ...view, t: prior?.t ?? 0 };
   const priorRef = useRef<EegView>(priorView);
   priorRef.current = priorView;
@@ -274,17 +280,23 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
       const v = viewRef.current;
       const k = Math.floor(v.t / v.timebase);
       // Wait for data rather than scrolling into blank space.
+      const before = v.t;
       if (get(k + 1) || (k + 1) * v.timebase >= duration) {
         v.t = Math.min(v.t + dt * prefs.playbackSpeed, Math.max(0, duration - v.timebase));
       }
+      // A linked split view scrolls with it, keeping the gap.
+      const c = compareRef.current;
+      if (linkRef.current) c.t = Math.max(0, Math.min(c.t + (v.t - before), Math.max(0, duration - v.timebase)));
       setDrawTick((x) => x + 1);
       if (now - lastState > 120) {
         lastState = now;
         setT(v.t);
+        if (linkRef.current) setCompareT(c.t);
       }
       if (v.t >= duration - v.timebase) {
         setPlaying(false);
         setT(v.t);
+        if (linkRef.current) setCompareT(c.t);
         return;
       }
       raf = requestAnimationFrame(step);
@@ -351,11 +363,38 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   const seek = useCallback(
     (x: number) => {
       const nt = clampT(x);
+      const d = nt - viewRef.current.t;
+      if (linkRef.current && d) setCompareT((c) => (c === null ? c : clampT(c + d)));
       viewRef.current.t = nt;
       setT(nt);
     },
     [clampT],
   );
+  // ----- split view: a pinned page beside the current one
+  const pinAt = useCallback(
+    (x: number) => {
+      setPrior(null);
+      setCompareT(clampT(x));
+    },
+    [clampT],
+  );
+  const toggleSplit = useCallback(() => {
+    setPrior(null);
+    setCompareT((c) => (c === null ? viewRef.current.t : null));
+  }, []);
+  // The two pages change places (the link, if on, does not shift them).
+  const swapPinned = useCallback(() => {
+    const c = pinRef.current;
+    if (c === null) return;
+    setCompareT(viewRef.current.t);
+    viewRef.current.t = c;
+    setT(c);
+  }, []);
+  // A pinned page past the end (a link to a longer view, or a longer page now) comes back into the recording.
+  useEffect(() => {
+    if (duration > 0) setCompareT((c) => (c === null || c === clampT(c) ? c : clampT(c)));
+  }, [duration, clampT]);
+  const pagePinned = useCallback((dir: 1 | -1) => setCompareT((c) => (c === null ? c : clampT(c + dir * tb))), [clampT, tb]);
 
   // Auto-paging: each page stays on screen for pageEvery seconds, and waits for its data.
   useEffect(() => {
@@ -441,14 +480,15 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
   // A link to this study at the comment cursor, or else at the current page.
   const copyLink = useCallback(async () => {
     const at = cursor ?? viewRef.current.t;
-    const url = `${location.origin}/review/${id}?t=${Math.max(0, at).toFixed(1)}`;
+    const pin = compareT !== null ? `&pin=${compareT.toFixed(1)}` : "";
+    const url = `${location.origin}/review/${id}?t=${Math.max(0, at).toFixed(1)}${pin}`;
     try {
       await navigator.clipboard.writeText(url);
       toast(`Link copied: ${study ? fmtTime(study, at, prefs.timeFormat) : ""}. Only people with access to this study can open it.`);
     } catch {
       window.prompt("Copy this link", url);
     }
-  }, [cursor, id, study, prefs.timeFormat, toast]);
+  }, [cursor, id, study, prefs.timeFormat, toast, compareT]);
 
   // ----- keyboard
   useEffect(() => {
@@ -470,6 +510,8 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
       else if (e.key === "Escape" && showProtocol) setShowProtocol(false);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") setFocus((x) => !x);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "e") setShowEvents(true);
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "s") (e.shiftKey ? swapPinned : toggleSplit)();
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "[" || e.key === "]") && compareT !== null) pagePinned(e.key === "]" ? 1 : -1);
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "u" && prefs.trackCoverage) goUnread();
       else if (e.key === "Escape" && focus) setFocus(false);
       else if (e.key === "ArrowRight" || e.key === "PageDown") seek(cur + (e.shiftKey ? 1 : tb));
@@ -496,7 +538,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage]);
+  }, [seek, tb, duration, prefs.sensitivity, prefs.viewPresets, prefs.showVideo, hasVideo, setPrefs, gotoComment, applyView, mark, markHv, showProtocol, focus, study, coverage.mine, prefs.trackCoverage, toggleSplit, swapPinned, pagePinned, compareT]);
 
   const montages = useMemo(() => study?.montages ?? [], [study]);
 
@@ -784,12 +826,10 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
         </div>
         <button
           className={`btn icon sm ${compareT !== null ? "active" : ""}`}
-          title={compareT !== null ? "Close the split view" : "Split view: pin this page beside the EEG to compare with another time"}
+          title={compareT !== null ? "Close the split view (S)" : "Split view: pin this page beside the EEG to compare with another time (S)"}
           aria-label="Split view"
-          onClick={() => {
-            setPrior(null);
-            setCompareT((c) => (c === null ? t : null));
-          }}
+          aria-pressed={compareT !== null}
+          onClick={toggleSplit}
         >
           <Columns2 size={15} />
         </button>
@@ -925,11 +965,19 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
                 <div className="pane-strip">
                   <b>Pinned</b>
                   <span className="mono">{fmtTime(study, compareT, prefs.timeFormat)}</span>
-                  <span className="spacer" />
-                  <button className="btn ghost icon sm" title="Previous page" aria-label="Pinned: previous page" onClick={() => setCompareT((c) => Math.max(0, (c ?? 0) - tb))}><ChevronLeft size={14} /></button>
-                  <button className="btn ghost icon sm" title="Next page" aria-label="Pinned: next page" onClick={() => setCompareT((c) => Math.min(Math.max(0, duration - tb), (c ?? 0) + tb))}><ChevronRight size={14} /></button>
-                  <button className="btn ghost icon sm" title="Swap: pin the current page and go to the pinned one" aria-label="Swap pinned and current" onClick={() => { const c = compareT; setCompareT(t); seek(c); }}><ArrowLeftRight size={14} /></button>
-                  <button className="btn ghost icon sm" title="Close split view" aria-label="Close split view" onClick={() => setCompareT(null)}><X size={14} /></button>
+                  <input
+                    className="pane-scrub" type="range" aria-label="Pinned: position" min={0} max={Math.max(0, duration - tb)} step={tb}
+                    value={Math.min(compareT, Math.max(0, duration - tb))} onChange={(e) => setCompareT(clampT(Number(e.target.value)))}
+                  />
+                  <button className={`btn ghost icon sm ${linked ? "active" : ""}`} aria-pressed={linked} aria-label="Link the pinned page to the current one"
+                    title={linked ? "Linked: the pinned page moves with the current one, keeping the gap. Click to unlink." : "Link: move the pinned page with the current one, keeping the gap"}
+                    onClick={() => setLinked((x) => !x)}>
+                    {linked ? <Link2 size={14} /> : <Link2Off size={14} />}
+                  </button>
+                  <button className="btn ghost icon sm" title="Previous page ( [ )" aria-label="Pinned: previous page" onClick={() => pagePinned(-1)}><ChevronLeft size={14} /></button>
+                  <button className="btn ghost icon sm" title="Next page ( ] )" aria-label="Pinned: next page" onClick={() => pagePinned(1)}><ChevronRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Swap: pin the current page and go to the pinned one (Shift + S)" aria-label="Swap pinned and current" onClick={swapPinned}><ArrowLeftRight size={14} /></button>
+                  <button className="btn ghost icon sm" title="Close split view (S)" aria-label="Close split view" onClick={() => setCompareT(null)}><X size={14} /></button>
                 </div>
                 <EegCanvas
                   study={study}
@@ -1029,7 +1077,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
               />
             )}
           </div>
-          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} protocol={protocol} read={prefs.trackCoverage ? coverage.mine : null} />
+          <Timeline study={study} duration={duration} windowStart={t} windowLen={tb} annotations={annotations} onSeek={seek} timeFormat={prefs.timeFormat} videoSpans={videoSpans} protocol={protocol} read={prefs.trackCoverage ? coverage.mine : null} pinned={compareT} />
         </div>
         {showSide && sideTab === "candidates" && (
           <DetectionsPanel
@@ -1068,6 +1116,7 @@ export default function Review({ id, initialTime, initialPanel }: { id: string; 
               setCursor(x);
               jump(x);
             }}
+            onPin={(x) => pinAt(x - tb / 2)}
             composerRef={composerRef}
           />
         )}

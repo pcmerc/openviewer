@@ -22,6 +22,9 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["Esc", "Clear the measurement"],
       ["V", "Show / hide the video (studies with video)"],
       ["F", "Focus view: only the EEG, no header or toolbar"],
+      ["S", "Split view: pin this page beside the EEG, or close the split"],
+      ["Shift + S", "Split view: swap the pinned page and the current one"],
+      ["[ / ]", "Split view: previous / next page in the pinned pane"],
     ],
   },
   {

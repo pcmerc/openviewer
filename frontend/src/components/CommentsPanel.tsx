@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Clock, FileText, Pencil, RotateCw, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, Clock, Columns2, FileText, Pencil, RotateCw, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type ApiError, type StudyDetail } from "../api";
 import { usePrefs } from "../prefs";
@@ -12,6 +12,7 @@ export default function CommentsPanel({
   cursor,
   windowStart,
   onJump,
+  onPin,
   composerRef,
 }: {
   study: StudyDetail;
@@ -20,6 +21,7 @@ export default function CommentsPanel({
   cursor: number | null;
   windowStart: number;
   onJump: (t: number) => void;
+  onPin?: (t: number) => void; // show this comment's page beside the current one (split view)
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const [prefs] = usePrefs();
@@ -173,18 +175,21 @@ export default function CommentsPanel({
               </div>
               <div className="t" style={{ marginTop: 3 }}>{a.author}</div>
             </div>
-            {a.editable ? (
-              <div className="actions" onClick={(e) => e.stopPropagation()}>
+            <div className="actions" onClick={(e) => e.stopPropagation()}>
+              {onPin && (
+                <button className="btn ghost icon sm" aria-label="Show beside the current page" title="Show this comment beside the current page (split view)" onClick={() => onPin(a.onset)}>
+                  <Columns2 size={14} />
+                </button>
+              )}
+              {a.editable && (<>
                 <button className="btn ghost icon sm" aria-label="Edit comment" onClick={() => { setEditing(a); composerRef.current?.focus(); }}>
                   <Pencil size={14} />
                 </button>
                 <button className="btn ghost icon sm danger" aria-label="Delete comment" onClick={() => remove(a)}>
                   <Trash2 size={14} />
                 </button>
-              </div>
-            ) : (
-              <div />
-            )}
+              </>)}
+            </div>
           </div>
         ))}
       </div>

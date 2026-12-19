@@ -803,7 +803,8 @@ body.ov-focus .topbar { display: none; }
   .btn.sm { height: 36px; min-height: 36px; padding: 0 12px; }
   .btn.icon { width: 40px; }
   .btn.icon.sm { width: 36px; }
-  .pane-strip { height: 40px; }
+  .pane-strip { height: 40px; gap: 4px; padding: 0 4px 0 8px; }
+  .pane-scrub { min-width: 24px; }
   .pane-strip .btn.icon.sm, .vp-head .btn.icon.sm { width: 34px; height: 34px; min-height: 34px; }
   .trends-menu .btn { width: 34px; height: 34px; min-height: 34px; }
   .trends-rows { top: 38px; gap: 12px; }
