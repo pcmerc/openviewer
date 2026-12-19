@@ -1,6 +1,6 @@
 import {
   Activity, ArrowLeft, ArrowLeftRight, BarChart3, Blocks, Bookmark, Camera, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Columns2, Download, Eye,
-  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
+  EyeOff, FilePenLine, FileText, Keyboard, LayoutGrid, Link2, Link2Off, Maximize2, MessageSquare, Minimize2, Palette, Pause, Play, Rows3, Ruler, ScanSearch, StepBack, StepForward, Users, Video, VideoOff, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Annotation, type Detection, type DetectionRun, type Protocol, type ReviewState, type StudyDetail, type SeizureBurden, type StudyVideos, type Trends } from "../api";
@@ -59,6 +59,9 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
   const [sideTab, setSideTab] = useState<"comments" | "candidates" | "report">(initialPanel ?? "comments");
   const [det, setDet] = useState<{ run: DetectionRun | null; items: Detection[] }>({ run: null, items: [] });
   const [measured, setMeasured] = useState<{ tA: number; tB: number } | null>(null);
+  // On a touch screen a one-finger drag turns the page; with this on it measures instead.
+  const [measuring, setMeasuring] = useState(false);
+  const touchScreen = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
   const [analysis, setAnalysis] = useState(false);
   const [plotWidth, setPlotWidth] = useState(1200);
   const [drawTick, setDrawTick] = useState(0);
@@ -655,6 +658,15 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
         <button className="btn icon" title="Analysis: spectrum and scalp map of this page or a measured stretch" aria-label="Analysis" onClick={() => setAnalysis(true)}>
           <Activity size={17} />
         </button>
+        {touchScreen && (
+          <button
+            className={`btn icon ${measuring ? "active" : ""}`} aria-pressed={measuring} aria-label="Measure by touch"
+            title={measuring ? "Measuring: drag on a channel for time, frequency and amplitude. Drag a corner to adjust it. Tap here to go back to swiping." : "Measure: drag on a channel with one finger for time, frequency and amplitude"}
+            onClick={() => setMeasuring((m) => !m)}
+          >
+            <Ruler size={17} />
+          </button>
+        )}
         <button className="btn icon" title="Snapshot of the EEG on screen, with scale bars" aria-label="Snapshot" onClick={() => setSnapshot(true)}>
           <Camera size={17} />
         </button>
@@ -1027,6 +1039,7 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
                 snapRef={snapMain}
                 detections={openCandidates}
                 onMeasure={setMeasured}
+                measuring={measuring}
                 videoTime={videoOpen ? videoTime : undefined}
                 onSwipe={(dir) => seek(viewRef.current.t + dir * tb)}
                 onPinch={(axis, dir) => {

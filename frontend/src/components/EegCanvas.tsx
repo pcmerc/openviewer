@@ -71,11 +71,14 @@ interface Props {
   onSwipe?: (dir: 1 | -1) => void;
   onPinch?: (axis: "time" | "amp", dir: 1 | -1) => void;
   onHold?: (t: number) => void; // tap and hold
+  /** Touch: a one-finger drag measures (as a mouse drag does) instead of turning the page. */
+  measuring?: boolean;
 }
 
 const HOLD_MS = 550;
 const SWIPE_PX = 50;
 const SLOP_PX = 10;
+const GRAB_PX = 30; // how near a caliper corner a finger must land to move it
 
 /** A caliper measurement on one channel, kept in time and µV so it survives zoom and resize. */
 interface Measure {
@@ -106,7 +109,7 @@ function screenPalette(): Palette {
   };
 }
 
-export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime, onSwipe, onPinch, onHold }: Props) {
+export default function EegCanvas({ study, view, viewRef, getChunk, version, annotations, cursor, onPick, onSize, drawTick, layout, onLabels, snapRef, detections, onMeasure, videoTime, onSwipe, onPinch, onHold, measuring }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -114,6 +117,8 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   // Geometry of the last draw, used to turn mouse positions into time, channel and µV.
   const geom = useRef<{ rows: { label: string; base: number; scale: number }[]; rowH: number; plotH: number }>({ rows: [], rowH: 0, plotH: 0 });
   const lastLabels = useRef("");
+  // While a finger drags a caliper corner: guide lines through it, since the finger hides the point.
+  const guide = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     onMeasure?.(measure ? { tA: Math.min(measure.tA, measure.tB), tB: Math.max(measure.tA, measure.tB) } : null);
@@ -153,7 +158,23 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     const ctx = c.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const v = viewRef.current ?? view;
-    paint(ctx, size.current.w, size.current.h, v, screenPalette());
+    const pal = screenPalette();
+    paint(ctx, size.current.w, size.current.h, v, pal);
+    if (guide.current) {
+      // Lines through the caliper corner under the finger (not part of snapshots).
+      const gx = Math.round(guide.current.x) + 0.5, gy = Math.round(guide.current.y) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = pal.accent;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, geom.current.plotH);
+      ctx.moveTo(GUTTER, gy);
+      ctx.lineTo(size.current.w, gy);
+      ctx.stroke();
+      ctx.restore();
+    }
     const vt = videoTime?.current?.();
     if (vt === undefined || vt < v.t - 1e-6 || vt > v.t + v.timebase) return;
     // Where the video is: a solid line with a small flag, in its own colour.
@@ -416,7 +437,6 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       ctx.fillText(text, bx + 8, by + 11.5);
       ctx.restore();
     }
-
     // time axis
     ctx.fillStyle = pal.axis;
     ctx.fillRect(0, plotH, w, AXIS);
@@ -511,8 +531,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   // Touch: tap places the comment cursor, tap and hold starts a comment there,
   // a sideways swipe turns the page, and a two-finger pinch changes the time
   // base (fingers side by side) or the sensitivity (one above the other).
+  // With `measuring` on, a one-finger drag draws a caliper instead of swiping.
   const fingers = useRef(new Map<number, { x: number; y: number }>());
-  const touch = useRef<{ kind: "tap" | "pan" | "pinch" | "done"; x0: number; y0: number; at: number; hold: number; axis: "time" | "amp"; span: number } | null>(null);
+  const touch = useRef<{ kind: "tap" | "pan" | "pinch" | "measure" | "done"; x0: number; y0: number; at: number; hold: number; axis: "time" | "amp"; span: number } | null>(null);
+  // The caliper a finger is drawing: the fixed corner, and the row it is on.
+  const caliper = useRef<{ row: { label: string; base: number; scale: number }; tA: number; vA: number; moved: boolean } | null>(null);
   const span = (axis: "time" | "amp") => {
     const [a, b] = [...fingers.current.values()];
     return Math.max(30, axis === "time" ? Math.abs(a.x - b.x) : Math.abs(a.y - b.y));
@@ -533,6 +556,23 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       }
       const v = viewRef.current ?? view;
       const at = v.t + ((x - GUTTER) / (r.width - GUTTER)) * v.timebase;
+      if (measuring && geom.current.rows.length) {
+        // Measure mode: a drag draws a caliper on the channel under the finger.
+        // Landing on a corner of the one already there moves that corner instead.
+        const rows = geom.current.rows;
+        const xOf = (t: number) => GUTTER + ((t - v.t) / v.timebase) * (r.width - GUTTER);
+        const mrow = measure && rows.find((q) => q.label === measure.label);
+        let fixed: { tA: number; vA: number } | null = null;
+        if (measure && mrow) {
+          const dA = Math.hypot(x - xOf(measure.tA), y - (mrow.base + measure.vA * mrow.scale));
+          const dB = Math.hypot(x - xOf(measure.tB), y - (mrow.base + measure.vB * mrow.scale));
+          if (Math.min(dA, dB) <= GRAB_PX) fixed = dA < dB ? { tA: measure.tB, vA: measure.vB } : { tA: measure.tA, vA: measure.vA };
+        }
+        const row = fixed && mrow ? mrow : rows[Math.min(rows.length - 1, Math.max(0, Math.floor(y / geom.current.rowH)))];
+        caliper.current = { row, ...(fixed ?? { tA: at, vA: (y - row.base) / row.scale }), moved: false };
+        touch.current = { kind: "measure", x0: x, y0: y, at, hold: 0, axis: "time", span: 0 };
+        return;
+      }
       const hold = window.setTimeout(() => {
         if (touch.current?.kind !== "tap") return;
         touch.current.kind = "done";
@@ -543,6 +583,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
       touch.current = { kind: "tap", x0: x, y0: y, at, hold, axis: "time", span: 0 };
     } else if (fingers.current.size === 2 && g) {
       clearTimeout(g.hold);
+      if (g.kind === "measure" && caliper.current?.moved) {
+        g.kind = "done"; // a second finger ends the drag and leaves the caliper as it is
+        guide.current = null;
+        return;
+      }
       const [a, b] = [...fingers.current.values()];
       g.axis = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y) ? "time" : "amp";
       g.kind = "pinch";
@@ -555,7 +600,15 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     const r = wrap.current!.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     fingers.current.set(e.pointerId, { x, y });
-    if (g.kind === "tap" && Math.hypot(x - g.x0, y - g.y0) > SLOP_PX) {
+    if (g.kind === "measure" && caliper.current) {
+      const c = caliper.current;
+      if (!c.moved && Math.hypot(x - g.x0, y - g.y0) <= SLOP_PX) return;
+      c.moved = true;
+      const v = viewRef.current ?? view;
+      const cx = Math.max(GUTTER, Math.min(r.width, x)), cy = Math.max(0, Math.min(geom.current.plotH, y));
+      guide.current = { x: cx, y: cy };
+      setMeasure({ label: c.row.label, tA: c.tA, vA: c.vA, tB: v.t + ((cx - GUTTER) / (r.width - GUTTER)) * v.timebase, vB: (cy - c.row.base) / c.row.scale });
+    } else if (g.kind === "tap" && Math.hypot(x - g.x0, y - g.y0) > SLOP_PX) {
       clearTimeout(g.hold);
       g.kind = Math.abs(x - g.x0) > Math.abs(y - g.y0) ? "pan" : "done";
     } else if (g.kind === "pinch" && fingers.current.size === 2) {
@@ -573,11 +626,16 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
     fingers.current.delete(e.pointerId);
     if (!g) return;
     clearTimeout(g.hold);
-    if (g.kind === "tap") {
+    if (g.kind === "tap" || (g.kind === "measure" && !caliper.current?.moved)) {
       setMeasure(null);
       onPick(g.at);
     } else if (g.kind === "pan" && last && Math.abs(last.x - g.x0) >= SWIPE_PX) {
       onSwipe?.(last.x < g.x0 ? 1 : -1);
+    }
+    if (g.kind === "measure" || guide.current) {
+      caliper.current = null;
+      guide.current = null;
+      draw();
     }
     if (g.kind !== "pinch" || fingers.current.size === 0) g.kind = "done";
     if (fingers.current.size === 0) touch.current = null;
@@ -585,6 +643,11 @@ export default function EegCanvas({ study, view, viewRef, getChunk, version, ann
   const onPointerCancel = (e: React.PointerEvent) => {
     fingers.current.delete(e.pointerId);
     if (touch.current) clearTimeout(touch.current.hold);
+    caliper.current = null;
+    if (guide.current) {
+      guide.current = null;
+      draw();
+    }
     if (fingers.current.size === 0) touch.current = null;
     else if (touch.current) touch.current.kind = "done";
   };

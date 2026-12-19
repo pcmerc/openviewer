@@ -60,6 +60,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ["Pinch up and down", "Sensitivity"],
       ["Tap", "Set the time a new comment goes to"],
       ["Tap and hold", "Write a comment at that time"],
+      ["Measure button, then drag", "Calipers on that channel: time, frequency and amplitude. Drag a corner to adjust; tap to clear"],
     ],
   },
 ];
