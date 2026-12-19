@@ -212,6 +212,26 @@ class ReportTemplate(Base):
     sections: Mapped[dict] = mapped_column(JSON, default=dict)  # section key -> text
 
 
+class ReportPhrase(Base):
+    """A reusable piece of report text, inserted by its short code or from a menu.
+
+    ``owner_sub`` is the person a phrase belongs to; "" marks the shared set
+    administrators manage. ``section`` limits a phrase to one report section
+    ("" offers it in every section).
+    """
+
+    __tablename__ = "report_phrases"
+    __table_args__ = (UniqueConstraint("owner_sub", "code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    owner_sub: Mapped[str] = mapped_column(String(200), default="", index=True)
+    code: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(80), default="")
+    section: Mapped[str] = mapped_column(String(16), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class InterpretationReport(Base):
     """The reader's interpretation of a study (one per study).
 

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type Me } from "../api";
 import { Enrol, RecoveryCodes, SavedCodes } from "./Mfa";
+import { PhraseEditor, REPORT_SECTIONS } from "../components/Phrases";
 import { Ctl, Switch } from "../components/ui";
 import { DEFAULT_PREFS, HFFS, LFFS, resetPrefs, SENSITIVITIES, TIMEBASES, usePrefs } from "../prefs";
 
@@ -14,19 +15,34 @@ const MONTAGES = [
 
 export default function Settings({ me, onAccountChange }: { me: Me; onAccountChange: () => void }) {
   const [prefs, set] = usePrefs();
-  const [tab, setTab] = useState<"display" | "eeg" | "account">("display");
+  const [tab, setTab] = useState<"display" | "eeg" | "phrases" | "account">("display");
+  const writesReports = me.roles.includes("user") || me.roles.includes("admin");
+  const tabs = (["display", "eeg", "phrases", "account"] as const).filter((t) => t !== "phrases" || writesReports);
 
   return (
     <div className="page">
       <div className="page-inner">
         <h1>Settings</h1>
         <div className="tabs" role="tablist">
-          {(["display", "eeg", "account"] as const).map((t) => (
+          {tabs.map((t) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
-              {t === "display" ? "Display" : t === "eeg" ? "EEG defaults" : "Account"}
+              {t === "display" ? "Display" : t === "eeg" ? "EEG defaults" : t === "phrases" ? "Report phrases" : "Account"}
             </button>
           ))}
         </div>
+
+        {tab === "phrases" && (
+          <div className="card tpl-editor">
+            <div>
+              <b>My report phrases</b>
+              <div className="faint" style={{ fontSize: 13 }}>
+                Text you use often. In a report, type a full stop and the code, then Space, or pick the phrase from the section's menu.
+                Only you see these; your administrator manages the shared ones.
+              </div>
+            </div>
+            <PhraseEditor scope="mine" sections={REPORT_SECTIONS} />
+          </div>
+        )}
 
         {tab === "display" && (
           <div className="card settings-group">

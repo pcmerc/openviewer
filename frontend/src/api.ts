@@ -276,6 +276,20 @@ export interface ReportTemplate {
   sections: ReportSections;
 }
 
+export interface ReportPhrase {
+  code: string; // typed as .code in a report
+  title: string;
+  section: keyof ReportSections | ""; // "" offers it in every section
+  text: string;
+}
+
+export interface ReportPhrases {
+  shared: ReportPhrase[]; // managed by administrators
+  mine: ReportPhrase[];
+  max: number;
+  max_chars: number;
+}
+
 export interface ReportTemplates {
   sections: { key: keyof ReportSections; label: string }[];
   items: ReportTemplate[];
@@ -596,6 +610,9 @@ export const api = {
   reportTemplates: () => request<ReportTemplates>("GET", "/api/report-templates"),
   saveReportTemplates: (items: ReportTemplate[]) =>
     request<ReportTemplates>("PUT", "/api/admin/report-templates", { items: items.map(({ name, sections }) => ({ name, sections })) }),
+  reportPhrases: () => request<ReportPhrases>("GET", "/api/report-phrases"),
+  saveMyPhrases: (items: ReportPhrase[]) => request<ReportPhrases>("PUT", "/api/report-phrases", { items }),
+  saveSharedPhrases: (items: ReportPhrase[]) => request<ReportPhrases>("PUT", "/api/admin/report-phrases", { items }),
   snapshot: (id: string, b: { action: "download" | "print"; identified: boolean }) =>
     request<void>("POST", `/api/studies/${encodeURIComponent(id)}/snapshot`, b),
   readers: (id: string) =>
