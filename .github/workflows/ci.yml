@@ -178,12 +178,12 @@ jobs:
           labels: |
             org.opencontainers.image.title=OpenViewer
             org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-only
           # GHCR shows a multi-arch image's description from the index annotation.
           annotations: |
             org.opencontainers.image.title=OpenViewer
             org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-only
         env:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
       - uses: docker/setup-qemu-action@v4

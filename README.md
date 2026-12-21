@@ -651,3 +651,19 @@ order, depend on getting sample files to validate against:
 * Attached documents are not virus-scanned. Downloads are always attachments
   with a type checked from the content, but scan them at the endpoint or add
   a scanner (e.g. GuardDuty Malware Protection) if your policy requires it.
+
+## Licence
+
+Copyright (C) 2026 pcmerc
+
+OpenViewer is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 3, as published by the
+Free Software Foundation (`GPL-3.0-only`).
+
+OpenViewer is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+A PARTICULAR PURPOSE. See the [GNU General Public License](LICENSE) for more
+details.
+
+Releases up to and including 0.1.19 were published under the MIT License, and
+copies obtained under it keep that licence.
