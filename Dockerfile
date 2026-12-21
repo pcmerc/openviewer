@@ -39,7 +39,7 @@ ARG WITH_FFMPEG=true
 LABEL org.opencontainers.image.title="OpenViewer" \
       org.opencontainers.image.description="Web-based EEG study review with SSO, trends and collaborative comments" \
       org.opencontainers.image.source="https://github.com/pcmerc/openviewer" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="GPL-3.0-only" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
