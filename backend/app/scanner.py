@@ -233,6 +233,12 @@ def _header_key(s: Study) -> tuple[str, ...] | None:
     return key if all(key) else None
 
 
+def _other_patient(a: Study, b: Study) -> bool:
+    """Whether both headers carry a patient ID and the IDs differ."""
+    x, y = a.patient_id.strip().casefold(), b.patient_id.strip().casefold()
+    return bool(x and y and x != y)
+
+
 def relink_moved_studies(db: Session, loc: Location) -> int:
     """Reconnect studies that were moved or renamed within a location.
 
@@ -246,6 +252,8 @@ def relink_moved_studies(db: Session, loc: Location) -> int:
 
     A match is the same patient ID, test date and test time in the header
     or, failing that, a comment line this app wrote into the original file.
+    The same line can be in two patients' files, so it never joins studies
+    whose patient IDs differ: an administrator relinks those by hand.
     Anything ambiguous is left alone.
     """
     gone = db.scalars(
@@ -282,8 +290,8 @@ def relink_moved_studies(db: Session, loc: Location) -> int:
             choice[old.id] = (cands[0], True)
         elif not cands:
             hits = set().union(*(by_line.get(line, set()) for line in written[old.id]))
-            if len(hits) == 1:
-                choice[old.id] = (hits.pop(), False)
+            if len(hits) == 1 and not _other_patient(old, present[hit := hits.pop()]):
+                choice[old.id] = (hit, False)
     claims: dict[str, list[tuple[str, bool]]] = defaultdict(list)
     for old_id, (new_id, by_hdr) in choice.items():
         claims[new_id].append((old_id, by_hdr))
