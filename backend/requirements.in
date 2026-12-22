@@ -1,7 +1,7 @@
 # Runtime dependencies (ranges). Locked with hashes in requirements.txt:
 #   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements.in
-fastapi>=0.115
-uvicorn[standard]>=0.30
+fastapi>=0.168.3
+uvicorn[standard]>=0.58.0
 sqlalchemy>=2.0
 psycopg[binary]>=3.2
 pydantic-settings>=2.4
