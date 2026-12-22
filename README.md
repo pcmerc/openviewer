@@ -64,6 +64,13 @@ Browser (React SPA)  ──HTTPS──>  ALB (TLS, WAF)  ──>  OpenViewer con
   over automatically if that replica dies.
 * **Bounded reads.** The browser requests fixed-size, decimated windows
   (≤ 120 s, ≤ 20 k points per channel); files are never streamed whole.
+* **One page of the study list at a time.** PostgreSQL does the list's
+  filtering, counting and sorting, and only the rows shown are read. An open
+  list and overview refresh every 15 seconds while the browser tab is visible.
+  In a test with 5,000 studies, one replica answered about 50 of these requests
+  a second (about 29 with 50,000 studies), with PostgreSQL and the test client
+  sharing its four cores. Each visible list makes two every 15 seconds; add
+  replicas from there, and measure with your own load.
 * **Comment write-back** takes a per-study lock (in-process and a PostgreSQL
   advisory lock across replicas). It then reads the current comment set,
   rewrites only the comment lines this app owns, writes a temp file, re-checks
@@ -92,6 +99,8 @@ backend/app/
   video.py        video files beside a study: discovery, header parsing, timing
   video_convert.py  converting video browsers cannot play to MP4 (ffmpeg), and the cache of copies
   scanner.py      polling indexer
+  catalog.py      the study list as database queries: filters, counts, sorting
+  entries.py      missing studies: what they hold, removing them, joining two entries
   writeback.py    locked, atomic .lay comment write-back
   auth.py         Cognito token verification, sessions, CSRF, roles
   audit.py        audit log

@@ -20,6 +20,7 @@ from .api import (
 from .config import get_settings
 from .locations import load_locations
 from .reporting import backfill_search_text
+from . import catalog
 from .scanner import Scanner
 
 log = logging.getLogger("openviewer")
@@ -41,8 +42,11 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
         dbmod.ensure_schema(settings.auto_migrate)
         with dbmod.session_factory()() as db:
             n = backfill_search_text(db)  # reports written before search existed
+            listed = catalog.backfill(db)  # studies saved before the list used these columns
         if n:
             log.info("search text added to %d report(s)", n)
+        if listed:
+            log.info("list columns added to %d stud%s", listed, "y" if listed == 1 else "ies")
         app.state.locations = load_locations(settings.locations_file)
         app.state.scanner = None
         run = settings.scanner_enabled if start_scanner is None else start_scanner

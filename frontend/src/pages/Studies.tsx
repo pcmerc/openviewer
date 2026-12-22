@@ -1,6 +1,6 @@
 import { ArrowRight, Bookmark, Brain, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCheck2, FilePenLine, FileText, FolderOpen, Inbox, LayoutDashboard, MessageSquare, RefreshCw, Search, Siren, Timer, UserRound, Users, Video, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type Annotation, type Dashboard, type Me, type PriorityLevel, type ReviewState, type StudyCounts, type StudyFilters, type StudySummary } from "../api";
+import { api, type Annotation, type Dashboard, type Me, type PriorityLevel, type ReviewState, type StudyFilters, type StudyList, type StudySummary } from "../api";
 import { commentColor, initials, maskName, useToast } from "../components/ui";
 import { usePrefs, type SavedFilter } from "../prefs";
 import { navigate } from "../router";
@@ -161,6 +161,11 @@ function DashboardStrip({ d, view, onView, onOpen }: { d: Dashboard; view: View;
   );
 }
 
+const REFRESH_MS = 15_000;
+const PAGE = 200; // studies shown at first, and added by "Show more"
+const MAX_SHOWN = 1000; // the most the server returns at once
+const MAX_BULK = 200; // the most it assigns in one request
+
 /** Act on several checked studies at once. */
 function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: (updated: StudySummary[]) => void; onClear: () => void }) {
   const toast = useToast();
@@ -172,7 +177,12 @@ function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: (updated: St
   const run = async (reader: string | null) => {
     setBusy(true);
     try {
-      const r = await api.bulkAssign(ids, reader);
+      const r: Awaited<ReturnType<typeof api.bulkAssign>> = { updated: [], skipped: [] };
+      for (let i = 0; i < ids.length; i += MAX_BULK) {
+        const part = await api.bulkAssign(ids.slice(i, i + MAX_BULK), reader);
+        r.updated.push(...part.updated);
+        r.skipped.push(...part.skipped);
+      }
       onDone(r.updated);
       const who = reader ? readers?.find((x) => x.id === reader)?.name ?? "reader" : null;
       const n = r.updated.length;
@@ -215,7 +225,9 @@ export default function Studies() {
   const [me, setMe] = useState<Me | null>(null);
   const canReview = !!me && (me.roles.includes("user") || me.roles.includes("admin"));
   const [reloadKey, setReloadKey] = useState(0);
-  const [data, setData] = useState<{ items: StudySummary[]; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> } | null>(null);
+  const [limit, setLimit] = useState(PAGE);
+  const [focus, setFocus] = useState(""); // a study opened from the overview, which may be further down than the rows shown
+  const [data, setData] = useState<StudyList | null>(null);
   const [err, setErr] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -234,17 +246,22 @@ export default function Studies() {
     api.me().then(setMe).catch(() => {});
   }, []);
 
+  // Other studies: back to the first rows.
+  useEffect(() => setLimit(PAGE), [debounced, loc, stage, review, sort, assigned, reportF, priorityF, patient]);
+
   useEffect(() => {
     let alive = true;
+    let last = 0;
     const load = (background: boolean) => {
+      last = Date.now();
       setRefreshing(true);
       api
-        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF, priority: priorityF, patient }, background)
+        .studies({ q: debounced, location: loc, stage, review, sort, assigned, report: reportF, priority: priorityF, patient, limit, also: focus }, background)
         .then((d) => {
           if (!alive) return;
           setData(d);
           setErr("");
-          setSel((cur) => (cur && d.items.some((i) => i.id === cur) ? cur : d.items[0]?.id ?? null));
+          setSel((cur) => (cur && (d.items.some((i) => i.id === cur) || d.also?.id === cur) ? cur : d.items[0]?.id ?? null));
           setChecked((cur) => (cur.size ? new Set(d.items.filter((i) => cur.has(i.id)).map((i) => i.id)) : cur));
         })
         .catch((e) => alive && setErr(e.message))
@@ -252,14 +269,20 @@ export default function Studies() {
       api.dashboard(background).then((d) => alive && setDash(d)).catch(() => {});
     };
     load(false);
-    const iv = setInterval(() => load(true), 15_000); // pick up new and growing studies
+    // Pick up new and growing studies, but only while someone can see the list.
+    const tick = () => {
+      if (!document.hidden && Date.now() - last >= REFRESH_MS - 500) load(true);
+    };
+    const iv = setInterval(tick, REFRESH_MS);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       alive = false;
       clearInterval(iv);
+      document.removeEventListener("visibilitychange", tick);
     };
-  }, [debounced, loc, stage, review, sort, assigned, reportF, priorityF, patient, reloadKey]);
+  }, [debounced, loc, stage, review, sort, assigned, reportF, priorityF, patient, reloadKey, limit, focus]);
 
-  const selected = data?.items.find((i) => i.id === sel) ?? null;
+  const selected = data?.items.find((i) => i.id === sel) ?? (data?.also?.id === sel ? data.also : null);
   const counts = data?.counts ?? {};
   const filtered = !!(debounced || stage || review || assigned || reportF || priorityF || patient);
   const view: View = { location: loc, stage, review, assigned, report: reportF, priority: priorityF };
@@ -300,7 +323,7 @@ export default function Studies() {
   const allChecked = !!data?.items.length && data.items.every((i) => checked.has(i.id));
   // Show the change at once, then reload so counts and the review filter catch up.
   const replace = (s: StudySummary) => {
-    setData((d) => d && { ...d, items: d.items.map((x) => (x.id === s.id ? s : x)) });
+    setData((d) => d && { ...d, items: d.items.map((x) => (x.id === s.id ? s : x)), also: d.also?.id === s.id ? s : d.also });
     setReloadKey((k) => k + 1);
   };
 
@@ -310,7 +333,7 @@ export default function Studies() {
         <div className="pane-head">
           <h2>
             Studies
-            {data && <span className="badge">{data.items.length}</span>}
+            {data && <span className="badge">{data.total.toLocaleString()}</span>}
             <span className="spacer" />
             {refreshing && <RefreshCw size={14} className="spin faint" />}
             <button
@@ -323,14 +346,14 @@ export default function Studies() {
               <LayoutDashboard size={15} />
             </button>
           </h2>
-          {prefs.showDashboard && dash && <DashboardStrip d={dash} view={view} onView={applyView} onOpen={(id) => { applyView({}); setSel(id); }} />}
+          {prefs.showDashboard && dash && <DashboardStrip d={dash} view={view} onView={applyView} onOpen={(id) => { applyView({}); setFocus(id); setSel(id); }} />}
           {patient && (
             <div className="patient-card">
               <UserRound size={16} />
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="title">{patientRows[0] ? maskName(patientRows[0].patient_name, prefs.showPatientNames) : "Patient"}</div>
                 <div className="sub">
-                  MRN <span className="mono">{patient}</span> · {patientRows.length} EEG{patientRows.length === 1 ? "" : "s"} you can see
+                  MRN <span className="mono">{patient}</span> · {data?.total ?? 0} EEG{data?.total === 1 ? "" : "s"} you can see
                 </div>
               </div>
               <button className="btn sm ghost icon" title="Back to all studies" aria-label="Back to all studies" onClick={() => setPatient("")}><X size={14} /></button>
@@ -522,6 +545,16 @@ export default function Studies() {
               </div>
             </div>
           ))}
+          {data && data.total > data.items.length && (
+            <div className="list-more">
+              <span>Showing {data.items.length.toLocaleString()} of {data.total.toLocaleString()}</span>
+              {limit < MAX_SHOWN ? (
+                <button className="btn sm" disabled={refreshing} onClick={() => setLimit((n) => Math.min(MAX_SHOWN, n + PAGE))}>Show more</button>
+              ) : (
+                <span>Search or filter to find the rest.</span>
+              )}
+            </div>
+          )}
         </div>
         {canReview && checked.size > 0 && (
           <BulkBar

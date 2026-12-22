@@ -3,7 +3,7 @@
 import subprocess
 import sys
 
-from app.api.studies import study_stage
+from app.catalog import study_stage
 
 from .conftest import scan
 from .test_api import client, dev_login  # noqa: F401  (fixture)
