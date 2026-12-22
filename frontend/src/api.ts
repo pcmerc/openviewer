@@ -784,7 +784,15 @@ export const api = {
   categories: () => request<{ items: string[] }>("GET", "/api/categories"),
   saveCategories: (items: string[]) => request<{ items: string[] }>("PUT", "/api/admin/categories", { items }),
   adminStatus: () => request<AdminStatus>("GET", "/api/admin/status"),
-  adminProblems: () => request<{ items: ProblemStudy[]; total: number }>("GET", "/api/admin/problems"),
+  adminProblems: (removed = false) =>
+    request<ProblemList>("GET", `/api/admin/problems${removed ? "?removed=true" : ""}`),
+  removeMissing: (ids: string[]) =>
+    request<{ deleted: number; archived: number; skipped: number }>("POST", "/api/admin/problems/remove", { ids }),
+  restoreMissing: (id: string) => request<{ ok: boolean }>("POST", `/api/admin/problems/${encodeURIComponent(id)}/restore`),
+  relinkCandidates: (id: string, q: string) =>
+    request<{ study: StudyFacts; items: RelinkCandidate[]; total: number }>("POST", `/api/admin/problems/${encodeURIComponent(id)}/candidates`, { q }),
+  relinkMissing: (id: string, target_id: string, confirm_differences: boolean) =>
+    request<{ id: string }>("POST", `/api/admin/problems/${encodeURIComponent(id)}/relink`, { target_id, confirm_differences }),
   rescan: () => request<void>("POST", "/api/admin/rescan"),
   audit: (filters: { actor?: string; action?: string; study_id?: string; before_id?: number }) =>
     request<{ items: AuditEvent[] }>("GET", `/api/admin/audit?${qs(filters)}`),
@@ -805,7 +813,47 @@ export interface ProblemStudy {
   status: "error" | "missing";
   reason: string | null;
   path: string | null;
+  /** What OpenViewer holds for a missing study; {} when nothing. */
+  work: SavedWork | null;
   updated_at: string | null;
+  removed_at: string | null;
+  removed_by: string | null;
+}
+
+export interface ProblemList {
+  items: ProblemStudy[];
+  total: number;
+  /** Missing studies taken off the list whose saved work was kept. */
+  removed_total: number;
+}
+
+export interface SavedWork {
+  comments?: number;
+  report?: "draft" | "submitted" | "signed";
+  addenda?: number;
+  daily_notes?: number;
+  documents?: number;
+  reviewed_events?: number;
+  aligned_videos?: number;
+  /** Review status, assignment or priority was set. */
+  triage?: boolean;
+}
+
+export interface StudyFacts {
+  id: string;
+  path: string;
+  patient_name: string;
+  patient_id: string;
+  test_date: string;
+  test_time: string;
+  duration_seconds: number;
+}
+
+export interface RelinkCandidate extends StudyFacts {
+  /** What does not match the missing study: MRN, recording date, start time. */
+  differs: string[];
+  /** Why the two entries cannot be joined, if they can't. */
+  conflict: string | null;
 }
 
 export interface AuditEvent {

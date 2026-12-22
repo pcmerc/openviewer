@@ -256,6 +256,8 @@ locations:
     allow_comment_writeback: true
 ```
 
+#### Moved and missing studies
+
 A study is identified by its path, so a move or rename would normally show
 up as a new study. When a study disappears and another appears **in the same
 location** with the same patient ID, test date and test time (or, if the
@@ -264,7 +266,25 @@ original), the original entry follows the files: comments keep their
 authors and stay editable, and comments that processing removed from the
 `.lay` are written back into it. If more than one study could match, nothing
 is moved and the original stays listed as missing in Admin. Moves between
-two different locations are not followed.
+two different locations are not followed. Matching covers any study that
+holds work: comments, a report, daily notes, attached documents, or a review
+status, assignment or priority.
+
+Administrators clear up what is left under **Admin → Locations & scanner →
+Studies needing attention**, for locations their own groups can open:
+
+* **Relink** connects a missing study to the study its files became, in the
+  same location. If the MRN, recording date and start time don't all match,
+  the administrator has to confirm that it is the same recording. Two entries
+  that both have a report, daily notes or reviewed events are never joined.
+  Relinking can't be undone.
+* **Remove** takes a missing study off the list and out of the counts. An
+  entry with no saved work is deleted. One that holds any is kept under
+  **Removed**, where its report can be downloaded and it can be restored.
+
+Study files are never touched, and a removed study is listed again if its
+files are found again (a share that was only disconnected, for example).
+Each removal, restore and relink is in the audit log.
 
 ### Video
 

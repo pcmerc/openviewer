@@ -87,6 +87,12 @@ class Study(Base):
     video_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     video_sig: Mapped[str] = mapped_column(String(64), default="", server_default="")
 
+    # Set when an administrator takes a missing study off the lists while its saved
+    # work is kept. Only meaningful while status is "missing": it clears itself when
+    # the files are found again.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_by_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+
     # Incremented on every comment change so viewers can cheaply poll for updates.
     annotations_rev: Mapped[int] = mapped_column(Integer, default=0)
     last_growth_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

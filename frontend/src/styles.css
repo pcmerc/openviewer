@@ -937,3 +937,13 @@ body.ov-focus .topbar { display: none; }
 @media (pointer: coarse) { .daily-day { min-height: 40px; } }
 .ar-btn { gap: 5px; font-weight: 650; white-space: nowrap; }
 .ar-btn.active { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); border-color: transparent; }
+
+/* ---------- relink a missing study (Admin) ---------- */
+.modal.relink-dialog { width: 640px; max-height: calc(100% - 48px); }
+.relink-from { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.relink-list { overflow-y: auto; min-height: 120px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.relink-item { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 12px; align-items: start; padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.relink-item:last-child { border-bottom: 0; }
+.relink-item.on { background: var(--accent-soft); }
+.relink-item.off { cursor: not-allowed; opacity: .75; }
+.relink-why { grid-column: 2 / -1; font-size: 12px; }

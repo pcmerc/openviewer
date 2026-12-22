@@ -1,6 +1,7 @@
-import { AlertTriangle, ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminStatus, type AdminUser, type AuditEvent, type MfaPolicy, type MfaPolicyInfo, type ProblemStudy, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
+import { api, type AdminStatus, type AdminUser, type AuditEvent, type MfaPolicy, type MfaPolicyInfo, type ProblemList, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
+import { MissingStudies } from "../components/MissingStudies";
 import { PhraseEditor } from "../components/Phrases";
 import { categoryColor, useToast } from "../components/ui";
 import { relTime } from "../time";
@@ -45,7 +46,7 @@ export default function Admin() {
 
 function Status({ isAdmin }: { isAdmin: boolean }) {
   const [s, setS] = useState<AdminStatus | null>(null);
-  const [problems, setProblems] = useState<{ items: ProblemStudy[]; total: number } | null>(null);
+  const [problems, setProblems] = useState<ProblemList | null>(null);
   const toast = useToast();
   const load = useCallback(() => {
     api.adminStatus().then(setS).catch(() => {});
@@ -126,56 +127,15 @@ function Status({ isAdmin }: { isAdmin: boolean }) {
           </tbody>
         </table>
       </div>
-      {problems && problems.total > 0 && <Problems {...problems} />}
+      {problems && (problems.total > 0 || problems.removed_total > 0) && (
+        <MissingStudies
+          problems={problems}
+          // Every study of a location gone at once usually means the share is not connected.
+          offline={s.locations.filter((l) => l.studies.missing && !l.studies.ok && !l.studies.error).map((l) => l.name)}
+          onChange={load}
+        />
+      )}
     </>
-  );
-}
-
-function Problems({ items, total }: { items: ProblemStudy[]; total: number }) {
-  return (
-    <div className="card">
-      <div style={{ padding: "14px 16px 4px", display: "flex", gap: 8, alignItems: "center" }}>
-        <AlertTriangle size={16} className="faint" />
-        <b>Studies needing attention</b>
-        <span className="faint" style={{ fontSize: 13 }}>
-          {total > items.length ? `showing ${items.length} of ${total}` : total}
-        </span>
-      </div>
-      <table className="tbl">
-        <thead>
-          <tr>
-            <th>Problem</th>
-            <th>File</th>
-            <th>Location</th>
-            <th>When</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((p, i) => (
-            <tr key={p.id ?? `${p.location_id}-${i}`}>
-              <td>
-                {p.status === "error" ? (
-                  <>
-                    <span className="badge err">Unreadable</span> {p.reason}
-                  </>
-                ) : (
-                  <>
-                    <span className="badge warn">Missing</span> No longer found at this path
-                  </>
-                )}
-              </td>
-              <td className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
-                {p.path ?? <span className="faint" title="You are not in this location's access groups.">hidden</span>}
-              </td>
-              <td>{p.location_name}</td>
-              <td className="faint" title={p.updated_at ?? ""}>
-                {p.updated_at ? `${p.status === "error" ? "checked" : "since"} ${relTime(p.updated_at)}` : "—"}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
@@ -264,7 +224,7 @@ const AUDIT_ACTIONS = [
   "report.view", "report.create", "report.update", "report.submit", "report.recall", "report.return", "report.sign", "report.addendum",
   "report.discard", "report.pdf", "video.view", "video.convert", "video.align", "search.run",
   "montage.create", "montage.update", "montage.delete",
-  "admin.audit_view", "admin.problems_view", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
+  "admin.audit_view", "admin.problems_view", "admin.study_remove", "admin.study_restore", "admin.relink_view", "admin.study_relink", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
   "admin.users_view", "admin.mfa_reset", "admin.mfa_policy", "auth.mfa_disable",
 ];
 
