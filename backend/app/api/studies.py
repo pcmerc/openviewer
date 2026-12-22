@@ -175,6 +175,8 @@ def list_studies(
     stmt = select(Study).where(Study.location_id.in_(list(locs)))
     if not include_missing:
         stmt = stmt.where(Study.status != "missing")
+    else:  # still without the ones an administrator removed
+        stmt = stmt.where((Study.status != "missing") | Study.archived_at.is_(None))
     # How many studies each patient (by MRN) has here, for the "N EEGs" link on each row.
     per_patient: dict[str, int] = {}
     for mrn in db.scalars(stmt.with_only_columns(Study.patient_id).where(Study.patient_id != "")):

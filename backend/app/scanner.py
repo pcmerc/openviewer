@@ -26,8 +26,8 @@ from .layfile import LayError, read_lay
 from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
 from .config import get_settings
-from .models import Annotation, Study, StudyDocument, StudyPresence, StudyVideo
-from . import video_convert
+from .models import Annotation, Study, StudyPresence
+from . import entries, video_convert
 from .video import MANIFEST_SUFFIX, DirListing, is_video, sync_videos
 from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
 
@@ -138,6 +138,7 @@ def scan_study(db: Session, loc: Location, path: str, study: Study | None) -> St
         except (FormatError, OSError, UnicodeError) as exc:
             study.status = "error"
             study.error = (str(exc) if isinstance(exc, FormatError) else type(exc).__name__)[:200]
+            study.archived_at, study.archived_by_name = None, ""
             study.primary_mtime_ns = st.st_mtime_ns
             study.updated_at = datetime.now(timezone.utc)
             db.commit()
@@ -145,6 +146,7 @@ def scan_study(db: Session, loc: Location, path: str, study: Study | None) -> St
         p = rec.patient
         study.status = "ok"
         study.error = None
+        study.archived_at, study.archived_by_name = None, ""
         study.format = rec.format_id
         study.patient_name = p.name[:200]
         study.patient_id = p.id[:100]
@@ -180,8 +182,8 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
         found.add(rel)
         stats["seen"] += 1
         study = known.get(rel)
-        was_ok = study is not None and study.status == "ok"
         try:
+            was_ok = study is not None and study.status == "ok"
             st = os.stat(path)
             unchanged = False
             if study is not None and study.status == "ok" and study.primary_mtime_ns == st.st_mtime_ns:
@@ -205,10 +207,14 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
             stats["errors"] += 1
             log.exception("location %s: failed to index a study", loc.id)
     for rel, study in known.items():
-        if rel not in found and study.status != "missing":
-            study.status = "missing"
-            study.updated_at = datetime.now(timezone.utc)
-            stats["missing"] += 1
+        if rel in found or study.status == "missing":
+            continue
+        # Checked again in the database: an administrator may have relinked or
+        # removed the entry since this scan read it.
+        stats["missing"] += db.execute(
+            update(Study).where(Study.id == study.id, Study.rel_path == rel, Study.status != "missing")
+            .values(status="missing", updated_at=datetime.now(timezone.utc), archived_at=None, archived_by_name="")
+        ).rowcount
     db.commit()
     # Matching is only needed when a study appeared or disappeared.
     if arrived or stats["missing"]:
@@ -232,20 +238,17 @@ def relink_moved_studies(db: Session, loc: Location) -> int:
     A study is identified by its path, so a move (for example from an
     in-progress folder to a completed folder once processing is done) makes
     the old entry "missing" and a new one appear. When a missing study that
-    has comments made in this app, or documents attached to it, matches
-    exactly one present study, the present study's files are taken over by
-    the original entry so its comments, documents, authors and history carry
-    over.
+    holds work done in this app (comments, a report, documents and so on, also
+    after an administrator removed it from the lists) matches exactly one
+    present study, the two entries are joined so the work, its authors and its
+    history carry over.
 
     A match is the same patient ID, test date and test time in the header
     or, failing that, a comment line this app wrote into the original file.
     Anything ambiguous is left alone.
     """
-    with_comments = select(Annotation.study_id).where(Annotation.origin == "app", Annotation.deleted.is_(False))
-    with_documents = select(StudyDocument.study_id)
     gone = db.scalars(
-        select(Study).where(Study.location_id == loc.id, Study.status == "missing",
-                            Study.id.in_(with_comments) | Study.id.in_(with_documents))
+        select(Study).where(Study.location_id == loc.id, Study.status == "missing", entries.has_work())
     ).all()
     if not gone:
         return 0
@@ -293,49 +296,57 @@ def relink_moved_studies(db: Session, loc: Location) -> int:
             if len(olds) != 1:
                 continue
         old = gone_by_id[olds[0][0]]
-        _take_over(db, loc, old, present[new_id])
+        old_id = old.id
+        try:
+            kept = take_over(db, loc, old_id, new_id)
+        except entries.EntryConflict as exc:
+            log.info("location %s: study %s not matched with entry %s: %s", loc.id, old_id, new_id, exc)
+            continue
         moved += 1
-        log.info("location %s: study %s moved; entry %s merged into it", loc.id, old.id, new_id)
+        log.info("location %s: study %s moved; entries %s and %s joined", loc.id, kept.id, old_id, new_id)
     return moved
 
 
-def _take_over(db: Session, loc: Location, old: Study, new: Study) -> None:
-    """Point ``old`` at ``new``'s files and remove the duplicate ``new`` entry."""
-    with study_lock(db, new.id):
-        # Comments someone added to the new entry before the match was made are kept.
-        db.execute(
-            update(Annotation).where(Annotation.study_id == new.id, Annotation.origin == "app")
-            .values(study_id=old.id)
-        )
-        db.execute(delete(Annotation).where(Annotation.study_id == new.id))
-        db.execute(update(StudyDocument).where(StudyDocument.study_id == new.id).values(study_id=old.id))
-        db.execute(delete(StudyVideo).where(StudyVideo.study_id == new.id))
-        db.execute(delete(StudyPresence).where(StudyPresence.study_id == new.id))
-        rel_path, last_growth = new.rel_path, new.last_growth_at
-        db.execute(delete(Study).where(Study.id == new.id))
-        db.expunge(new)
-        old.rel_path = rel_path
-        old.last_growth_at = last_growth
-        old.data_size = 0  # the new size is not growth of a live recording
-        old.video_sig = ""  # look for the video files beside the new path
-        old.annotations_rev = (old.annotations_rev or 0) + 1
+def take_over(db: Session, loc: Location, old_id: str, new_id: str) -> Study:
+    """Join a missing entry with the present entry for the same recording (see entries.join).
+
+    Raises EntryConflict, changing nothing, if either has changed since it was
+    chosen or if joining them would lose work.
+    """
+    first, second = sorted((old_id, new_id))
+    with study_lock(db, first), study_lock(db, second):
+        try:
+            rows = entries.lock_rows(db, old_id, new_id)
+            old, new = rows.get(old_id), rows.get(new_id)
+            if (old is None or new is None or old.location_id != loc.id or new.location_id != loc.id
+                    or old.status != "missing" or new.status != "ok"):
+                raise entries.EntryConflict("One of the entries has changed. Reload and try again.")
+            kept = entries.join(db, old, new)
+        except Exception:
+            db.rollback()
+            raise
         db.commit()
-    path = os.path.join(loc.path, old.rel_path)
-    scan_study(db, loc, path, old)
-    if old.status != "ok" or old.format != "lay-dat" or not loc.allow_comment_writeback:
-        return
+    path = os.path.join(loc.path, kept.rel_path)
+    try:
+        scan_study(db, loc, path, kept)
+    except OSError:  # gone again already; the next scan sorts it out
+        db.rollback()
+        return kept
+    if kept.status != "ok" or kept.format != "lay-dat" or not loc.allow_comment_writeback:
+        return kept
     # Processing may have rewritten the comments section: comments missing from
     # the new file are written again by the regular write-back retry.
     try:
         lines = {c.raw for c in read_lay(path)[0].comments}
     except (LayError, OSError, UnicodeError):
-        return
-    with study_lock(db, old.id):
-        for a in db.scalars(select(Annotation).where(Annotation.study_id == old.id, Annotation.origin == "app")):
+        return kept
+    with study_lock(db, kept.id):
+        for a in db.scalars(select(Annotation).where(Annotation.study_id == kept.id, Annotation.origin == "app")):
             in_file = a.file_line is not None and a.file_line in lines
             if in_file == a.deleted:  # a kept comment is absent, or a deleted one is still there
                 a.writeback_state = "pending"
         db.commit()
+    return kept
 
 
 def retry_writebacks(db: Session, loc: Location, last_try: dict[str, float], now: float,
