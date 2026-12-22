@@ -269,9 +269,10 @@ locations:
 
 A study is identified by its path, so a move or rename would normally show
 up as a new study. When a study disappears and another appears **in the same
-location** with the same patient ID, test date and test time (or, if the
-header lacks those, containing a comment line OpenViewer wrote into the
-original), the original entry follows the files: comments keep their
+location** with the same patient ID, test date and test time (or, failing
+that, containing a comment line OpenViewer wrote into the original), the
+original entry follows the files, but never to a study with a different
+patient ID; an administrator can relink that one. Comments keep their
 authors and stay editable, and comments that processing removed from the
 `.lay` are written back into it. If more than one study could match, nothing
 is moved and the original stays listed as missing in Admin. Moves between

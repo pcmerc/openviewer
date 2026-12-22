@@ -162,6 +162,43 @@ def test_header_less_study_matched_by_its_comment_lines(client, study_root):
     assert after["id"] == st["id"]
 
 
+def test_comment_line_never_joins_another_patient(client, study_root):
+    """The same comment at the same second can be in two patients' files."""
+    base = study_root / "icu" / "client7"
+    make_study(base / "inprogress", "tau")
+    csrf = dev_login(client)
+    scan(client)
+    [st] = studies(client, "Tau")
+    comment(client, csrf, st["id"], "Seizure")
+
+    move(base / "inprogress", base / "complete", "tau", "other")
+    lay = base / "complete" / "other.lay"
+    raw = lay.read_bytes()
+    assert b"ID=SYNTH-TAU" in raw and b"Seizure" in raw
+    lay.write_bytes(raw.replace(b"ID=SYNTH-TAU", b"ID=SYNTH-SOMEONE-ELSE"))
+    scan(client)
+    [other] = studies(client, "Tau")
+    assert other["id"] != st["id"] and other["patient_id"] == "SYNTH-SOMEONE-ELSE"
+
+
+def test_corrected_time_is_followed_by_the_comment_line(client, study_root):
+    base = study_root / "icu" / "client8"
+    make_study(base / "inprogress", "phi")
+    csrf = dev_login(client)
+    scan(client)
+    [st] = studies(client, "Phi")
+    comment(client, csrf, st["id"], "same patient")
+
+    move(base / "inprogress", base / "complete", "phi", "phi-fixed")
+    lay = base / "complete" / "phi-fixed.lay"
+    raw = lay.read_bytes()
+    assert b"TestTime=09:00:00" in raw
+    lay.write_bytes(raw.replace(b"TestTime=09:00:00", b"TestTime=09:00:05"))
+    scan(client)
+    [after] = studies(client, "Phi")
+    assert after["id"] == st["id"]
+
+
 def test_ambiguous_match_is_left_alone(client, study_root):
     base = study_root / "icu" / "client6"
     make_study(base / "inprogress", "omicron")
