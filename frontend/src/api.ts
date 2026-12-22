@@ -178,6 +178,17 @@ export interface StudyFilters {
   report?: "" | "none" | ReportState;
   priority?: "" | "stat" | "urgent" | "expedited" | "overdue"; // expedited: STAT or urgent, still to read
   patient?: string; // exact MRN: one patient's studies
+  limit?: number; // rows to return, at most 1000
+  also?: string; // a study to return as well when it is not among those rows
+}
+
+export interface StudyList {
+  items: StudySummary[];
+  /** How many studies match, of which items holds the first ones. */
+  total: number;
+  also: StudySummary | null;
+  locations: { id: string; name: string }[];
+  counts: Partial<StudyCounts>;
 }
 
 export interface AppNotification {
@@ -648,7 +659,7 @@ export const api = {
   adminSetMfaPolicy: (policy: MfaPolicy) => request<MfaPolicyInfo>("PUT", "/api/admin/mfa-policy", { policy }),
 
   studies: (f: StudyFilters, background = false) =>
-    request<{ items: StudySummary[]; total: number; locations: { id: string; name: string }[]; counts: Partial<StudyCounts> }>(
+    request<StudyList>(
       "GET",
       `/api/studies?${qs({ ...f, sort: f.sort === "recent" ? "" : f.sort })}`,
       undefined,

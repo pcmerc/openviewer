@@ -27,7 +27,7 @@ from .locations import Location
 from .locks import SCANNER_LOCK_KEY, study_lock
 from .config import get_settings
 from .models import Annotation, Study, StudyPresence
-from . import entries, video_convert
+from . import catalog, entries, video_convert  # noqa: F401  (catalog keeps the list columns)
 from .video import MANIFEST_SUFFIX, DirListing, is_video, sync_videos
 from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
 
@@ -186,7 +186,8 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
             was_ok = study is not None and study.status == "ok"
             st = os.stat(path)
             unchanged = False
-            if study is not None and study.status == "ok" and study.primary_mtime_ns == st.st_mtime_ns:
+            # (No stage: saved by an older version during an upgrade. Read it again, once.)
+            if was_ok and study.stage is not None and study.primary_mtime_ns == st.st_mtime_ns:
                 # Header unchanged: only a data file may have grown (live recording).
                 try:
                     data_size = _data_size(path, list(study.aux_files or []))

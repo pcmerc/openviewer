@@ -45,7 +45,7 @@ class Study(Base):
     error: Mapped[str | None] = mapped_column(String(200), nullable=True)  # never contains PHI
 
     patient_name: Mapped[str] = mapped_column(String(200), default="")
-    patient_id: Mapped[str] = mapped_column(String(100), default="")
+    patient_id: Mapped[str] = mapped_column(String(100), default="", index=True)
     patient_sex: Mapped[str] = mapped_column(String(16), default="")
     birth_date: Mapped[str] = mapped_column(String(32), default="")
     test_date: Mapped[str] = mapped_column(String(32), default="")
@@ -60,6 +60,11 @@ class Study(Base):
     data_size: Mapped[int] = mapped_column(BigInteger, default=0)
     aux_files: Mapped[list] = mapped_column(JSON, default=list)  # other files of the recording (basenames)
     format: Mapped[str] = mapped_column(String(32), default="")
+
+    # Worked out from rel_path, test_date and test_time whenever a study is saved
+    # (see catalog.py). stage: "" (none) | in_progress | complete; NULL: not worked out yet.
+    stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Review workflow, shared by everyone with access: new -> in_review -> reviewed.
     review_state: Mapped[str] = mapped_column(String(16), default="new", server_default="new", index=True)

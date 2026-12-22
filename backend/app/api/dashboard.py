@@ -12,15 +12,15 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, catalog
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles
 from ..db import get_db
 from ..models import InterpretationReport, Study
 from ..notify import notify
-from .studies import _locations, eligible_readers, is_overdue, load_study, study_summary
+from .studies import _locations, eligible_readers, load_study, study_summary
 
 router = APIRouter(prefix="/api")
 
@@ -34,11 +34,18 @@ def dashboard(request: Request, p: Principal = Depends(current_principal), db: S
     if not locs:
         return {"counts": {}, "turnaround_hours": None, "turnaround_n": 0, "oldest_waiting": None, "workload": [],
                 "trainee": ROLE_TRAINEE in p.roles}
-    rows = db.execute(
-        select(Study, InterpretationReport.signed_at, InterpretationReport.signed_by_name, InterpretationReport.signed_by_sub)
-        .outerjoin(InterpretationReport, InterpretationReport.study_id == Study.id)
-        .where(Study.location_id.in_(locs), Study.status == "ok")
-    ).all()
+    scope = [Study.location_id.in_(locs), catalog.READABLE]
+    # Waiting matches the study list's "Needs review": readable and not reviewed yet.
+    counts = catalog.counts(db, scope, {
+        "my_queue": and_(catalog.TO_READ, Study.assigned_sub == p.sub),
+        "unassigned": and_(catalog.TO_READ, catalog.UNASSIGNED),
+        "my_drafts": and_(Study.report_state == "draft", Study.assigned_sub == p.sub),
+        "awaiting_signature": Study.report_state == "draft",
+        "in_review": Study.review_state == "in_review",
+        # Still to read: marked STAT, and past the due time.
+        "stat": catalog.STAT_TO_READ,
+        "overdue": catalog.overdue(now),
+    })
     # Reports in the co-signature loop: waiting for an attending, or returned to the trainee.
     loop = db.execute(
         select(InterpretationReport.status, InterpretationReport.author_sub, InterpretationReport.reviewer_sub,
@@ -48,38 +55,36 @@ def dashboard(request: Request, p: Principal = Depends(current_principal), db: S
                InterpretationReport.status.in_(("submitted", "draft")))
     ).all()
     submitted = [(author, reviewer) for status, author, reviewer, _ in loop if status == "submitted"]
-    # Waiting matches the study list's "Needs review": readable and not reviewed yet.
-    waiting = [s for s, *_ in rows if s.review_state != "reviewed"]
     week, month = now - timedelta(days=7), now - timedelta(days=30)
-    signed = [(s, aware(at), by, sub) for s, at, by, sub in rows if at is not None]
+    # Reports signed in the last 30 days, newest first.
+    signed = [(aware(seen) if seen else None, aware(at), by, sub) for seen, at, by, sub in db.execute(
+        select(Study.first_seen, InterpretationReport.signed_at, InterpretationReport.signed_by_name, InterpretationReport.signed_by_sub)
+        .join(InterpretationReport, InterpretationReport.study_id == Study.id)
+        .where(*scope, InterpretationReport.signed_at >= month).order_by(InterpretationReport.signed_at.desc())
+    )]
     # Turnaround: from the study's arrival in OpenViewer to its signed report.
-    hours = [(at - aware(s.first_seen)).total_seconds() / 3600 for s, at, _, _ in signed if at >= month and s.first_seen]
-    oldest = min(waiting, key=lambda s: aware(s.first_seen), default=None)
+    hours = [(at - seen).total_seconds() / 3600 for seen, at, _, _ in signed if seen]
+    oldest = db.execute(
+        select(Study.id, Study.first_seen).where(*scope, catalog.TO_READ).order_by(Study.first_seen, Study.id).limit(1)
+    ).first()
 
-    workload: dict[str, dict] = {}
-    for s in waiting:
-        if s.assigned_sub:
-            w = workload.setdefault(s.assigned_sub, {"name": s.assigned_name, "open": 0, "signed_30d": 0})
-            w["open"] += 1
-    for _, at, by, sub in signed:
-        if at >= month and sub:
-            w = workload.setdefault(sub, {"name": by, "open": 0, "signed_30d": 0})
-            w["signed_30d"] += 1
+    workload: dict[str, dict] = {
+        sub: {"name": name, "open": n, "signed_30d": 0} for sub, name, n in db.execute(
+            select(Study.assigned_sub, func.max(Study.assigned_name), func.count())
+            .where(*scope, catalog.TO_READ, Study.assigned_sub != "").group_by(Study.assigned_sub)
+        )
+    }
+    for _, _, by, sub in signed:
+        if sub:
+            workload.setdefault(sub, {"name": by, "open": 0, "signed_30d": 0})["signed_30d"] += 1
     return {
         "counts": {
-            "my_queue": sum(1 for s in waiting if s.assigned_sub == p.sub),
-            "unassigned": sum(1 for s in waiting if not s.assigned_sub),
-            "my_drafts": sum(1 for s, *_ in rows if s.report_state == "draft" and s.assigned_sub == p.sub),
-            "awaiting_signature": sum(1 for s, *_ in rows if s.report_state == "draft"),
+            **counts,
             # Co-signature: everything waiting, what was asked of me, and (for a trainee) my own.
             "awaiting_cosign": len(submitted),
             "cosign_for_me": sum(1 for _, reviewer in submitted if reviewer == p.sub),
             "my_submitted": sum(1 for author, _ in submitted if author == p.sub),
             "returned_to_me": sum(1 for status, author, _, at in loop if status == "draft" and at and author == p.sub),
-            "in_review": sum(1 for s, *_ in rows if s.review_state == "in_review"),
-            # Still to read: marked STAT, and past the due time.
-            "stat": sum(1 for s in waiting if s.priority == "stat"),
-            "overdue": sum(1 for s in waiting if is_overdue(s, now)),
             "signed_7d": sum(1 for _, at, _, _ in signed if at >= week),
         },
         "trainee": ROLE_TRAINEE in p.roles,

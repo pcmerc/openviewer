@@ -11,13 +11,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
-from .. import artifact, audit, burden, daily, protocol
+from .. import artifact, audit, burden, catalog, daily, protocol
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
+from ..catalog import recorded_time, study_stage
 from ..config import get_settings
 from ..db import get_db
 from ..eeg import (
@@ -27,7 +28,6 @@ from ..eeg import (
 from ..analysis import MAP_BANDS, MAX_SPECTRUM_SECONDS, scalp_map, spectrum
 from ..edf_export import ExportComment, ExportError, export_edf
 from ..formats import FormatError, Recording, open_recording
-from ..formats.base import parse_date
 from ..layfile import sanitize_comment_text
 from ..locations import Location
 from ..models import Annotation, Detection, InterpretationReport, KnownUser, Study, StudyPresence
@@ -67,48 +67,18 @@ def writeback_enabled(loc: Location, study: Study) -> bool:
     return loc.allow_comment_writeback and study.format == "lay-dat"
 
 
-# Folder names that mark a recording's stage, e.g. client1/inprogress/... and client1/complete/...
-_STAGE_DIRS = {
-    "inprogress": "in_progress", "in-progress": "in_progress", "in_progress": "in_progress", "active": "in_progress",
-    "complete": "complete", "completed": "complete", "done": "complete", "finished": "complete",
-}
 REVIEW_STATES = ("new", "in_review", "reviewed")
-
-
-def study_stage(rel_path: str) -> str | None:
-    """"in_progress" or "complete" from the study's folders (nearest folder wins), else None."""
-    for part in reversed(rel_path.replace("\\", "/").split("/")[:-1]):
-        if (stage := _STAGE_DIRS.get(part.lower())) is not None:
-            return stage
-    return None
 
 
 def _recorded_key(s: Study) -> datetime:
     """Recording date and time for sorting; header formats vary, so fall back to when it was found."""
-    d = parse_date(s.test_date)
-    if d is None:
-        return aware(s.first_seen) if s.first_seen else datetime.min.replace(tzinfo=timezone.utc)
-    try:
-        h, m, *rest = (int(float(x)) for x in s.test_time.replace(".", ":").split(":")[:3])
-        d = d.replace(hour=h % 24, minute=m % 60, second=(rest[0] % 60) if rest else 0)
-    except (ValueError, TypeError):
-        pass
-    return d.replace(tzinfo=timezone.utc)
-
-
-PRIORITY_RANK = {"stat": 0, "urgent": 1, "": 2}
+    return recorded_time(s.test_date, s.test_time) or (
+        aware(s.first_seen) if s.first_seen else datetime.min.replace(tzinfo=timezone.utc))
 
 
 def is_overdue(s: Study, now: datetime | None = None) -> bool:
     """Past its due time and still not reviewed."""
     return bool(s.due_at) and s.status == "ok" and s.review_state != "reviewed" and aware(s.due_at) < (now or datetime.now(timezone.utc))
-
-
-def _priority_key(s: Study) -> tuple:
-    """Studies still to read first: STAT, then urgent, then by due time (none last)."""
-    open_ = s.status == "ok" and s.review_state != "reviewed"
-    far = datetime.max.replace(tzinfo=timezone.utc)
-    return (0 if open_ else 1, PRIORITY_RANK.get(s.priority or "", 2) if open_ else 2, aware(s.due_at) if s.due_at and open_ else far)
 
 
 def study_summary(s: Study, loc: Location) -> dict:
@@ -162,6 +132,7 @@ def list_studies(
     report: Literal["", "none", "draft", "submitted", "signed"] = "",
     patient: str = Query("", max_length=100),  # exact MRN: one patient's studies
     include_missing: bool = False,
+    also: str = Query("", max_length=36),  # a study to return as well when it is not on this page
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     p: Principal = Depends(current_principal),
@@ -171,81 +142,53 @@ def list_studies(
     locs = {k: v for k, v in allowed.items() if k == location} if location else allowed
     all_locations = [{"id": l.id, "name": l.name} for l in allowed.values()]
     if not locs:
-        return {"items": [], "total": 0, "locations": all_locations, "counts": {}}
-    stmt = select(Study).where(Study.location_id.in_(list(locs)))
-    if not include_missing:
-        stmt = stmt.where(Study.status != "missing")
-    else:  # still without the ones an administrator removed
-        stmt = stmt.where((Study.status != "missing") | Study.archived_at.is_(None))
-    # How many studies each patient (by MRN) has here, for the "N EEGs" link on each row.
-    per_patient: dict[str, int] = {}
-    for mrn in db.scalars(stmt.with_only_columns(Study.patient_id).where(Study.patient_id != "")):
-        per_patient[mrn] = per_patient.get(mrn, 0) + 1
+        return {"items": [], "total": 0, "also": None, "locations": all_locations, "counts": {}}
+    scope = [Study.location_id.in_(list(locs))]
+    # Never the missing ones an administrator removed.
+    scope.append(or_(Study.status != "missing", Study.archived_at.is_(None)) if include_missing else Study.status != "missing")
+    found = list(scope)
     if patient:
-        stmt = stmt.where(Study.patient_id == patient.strip())
+        found.append(Study.patient_id == patient.strip())
     if q:
-        like = f"%{q.replace('%', '').replace('_', '')}%"
-        stmt = stmt.where(or_(Study.patient_name.ilike(like), Study.patient_id.ilike(like), Study.test_date.ilike(like)))
-    rows = list(db.scalars(stmt.order_by(Study.updated_at.desc())).all())
-    stages = {s.id: study_stage(s.rel_path) for s in rows}
-    needs = lambda s: s.status == "ok" and s.review_state != "reviewed"  # noqa: E731
+        found.append(catalog.matches(q))
     now = datetime.now(timezone.utc)
-    # Counts for the filter chips, before the stage and review filters.
-    counts = {
-        "in_progress": sum(1 for s in rows if stages[s.id] == "in_progress"),
-        "complete": sum(1 for s in rows if stages[s.id] == "complete"),
-        "needs_review": sum(1 for s in rows if needs(s)),
-        "in_review": sum(1 for s in rows if s.review_state == "in_review"),
-        "reviewed": sum(1 for s in rows if s.review_state == "reviewed"),
+    chosen = catalog.filters(stage=stage, review=review, priority=priority, assigned=assigned, report=report, sub=p.sub, now=now)
+    # Counts for the filter chips, before the filters themselves.
+    counts = catalog.counts(db, found, {
+        "total": and_(true(), *chosen),
+        "in_progress": Study.stage == "in_progress",
+        "complete": Study.stage == "complete",
+        "needs_review": catalog.TO_READ,
+        "in_review": Study.review_state == "in_review",
+        "reviewed": Study.review_state == "reviewed",
         # My queue: assigned to me and not yet reviewed.
-        "mine": sum(1 for s in rows if s.assigned_sub == p.sub and needs(s)),
-        "unassigned": sum(1 for s in rows if not s.assigned_sub and needs(s)),
-        "report_draft": sum(1 for s in rows if s.report_state == "draft"),
-        "report_submitted": sum(1 for s in rows if s.report_state == "submitted"),
+        "mine": and_(catalog.TO_READ, Study.assigned_sub == p.sub),
+        "unassigned": and_(catalog.TO_READ, catalog.UNASSIGNED),
+        "report_draft": Study.report_state == "draft",
+        "report_submitted": Study.report_state == "submitted",
         # Still to read and marked STAT or urgent; and past the due time.
-        "expedited": sum(1 for s in rows if needs(s) and s.priority in ("stat", "urgent")),
-        "stat": sum(1 for s in rows if needs(s) and s.priority == "stat"),
-        "overdue": sum(1 for s in rows if is_overdue(s, now)),
-    }
-    if priority == "overdue":
-        rows = [s for s in rows if is_overdue(s, now)]
-    elif priority == "expedited":
-        rows = [s for s in rows if needs(s) and s.priority in ("stat", "urgent")]
-    elif priority:
-        rows = [s for s in rows if needs(s) and s.priority == priority]
-    if assigned == "me":
-        rows = [s for s in rows if s.assigned_sub == p.sub]
-    elif assigned == "unassigned":
-        rows = [s for s in rows if not s.assigned_sub]
-    if report:
-        rows = [s for s in rows if (s.report_state or "none") == report]
-    if stage:
-        rows = [s for s in rows if stages[s.id] == stage]
-    if review == "needs_review":
-        rows = [s for s in rows if needs(s)]
-    elif review:
-        rows = [s for s in rows if (s.review_state or "new") == review]
-    if sort == "recorded_desc":
-        rows.sort(key=_recorded_key, reverse=True)
-    elif sort == "recorded_asc":
-        rows.sort(key=_recorded_key)
-    elif sort == "name":
-        rows.sort(key=lambda s: (s.patient_name or "\uffff").lower())
-    elif sort == "duration":
-        rows.sort(key=lambda s: s.duration_seconds, reverse=True)
-    elif sort == "priority":
-        rows.sort(key=_priority_key)
-    else:
-        # Most recent first, but a STAT study that is still to be read is never below the fold.
-        rows.sort(key=lambda s: 0 if needs(s) and s.priority == "stat" else 1)
-    audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": len(rows)}, coalesce=True)
-    page = rows[offset: offset + limit]
-    return {
-        "items": [{**study_summary(s, locs[s.location_id]), "patient_studies": per_patient.get(s.patient_id, 1)} for s in page],
-        "total": len(rows),
+        "expedited": catalog.EXPEDITED,
+        "stat": catalog.STAT_TO_READ,
+        "overdue": catalog.overdue(now),
+    })
+    total = counts.pop("total")
+    page = list(db.scalars(select(Study).where(*found, *chosen).order_by(*catalog.ordering(sort)).offset(offset).limit(limit)))
+    extra = db.scalar(select(Study).where(*scope, Study.id == also)) if also and all(s.id != also for s in page) else None
+    # How many studies each patient (by MRN) has here, for the "N EEGs" link on each row.
+    mrns = {s.patient_id for s in (*page, *([extra] if extra else [])) if s.patient_id}
+    per_patient = {mrn: n for mrn, n in db.execute(
+        select(Study.patient_id, func.count()).where(*scope, Study.patient_id.in_(mrns)).group_by(Study.patient_id)
+    )} if mrns else {}
+    audit.record(p.sub, "study.list", actor_name=p.display, ip=p.ip, detail={"count": total}, coalesce=True)
+    out = lambda s: {**study_summary(s, locs[s.location_id]), "patient_studies": per_patient.get(s.patient_id, 1)}  # noqa: E731
+    # Every open list asks for this again and again: plain values already, so skip FastAPI's re-encoding of each.
+    return JSONResponse({
+        "items": [out(s) for s in page],
+        "total": total,
+        "also": out(extra) if extra else None,
         "locations": all_locations,
         "counts": counts,
-    }
+    })
 
 
 class ReviewIn(BaseModel):
