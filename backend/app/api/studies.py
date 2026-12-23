@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import os
 import re
 import threading
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from .. import artifact, audit, burden, catalog, daily, protocol
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
+from ..capacity import give_back
 from ..catalog import recorded_time, study_stage
 from ..config import get_settings
 from ..db import get_db
@@ -378,7 +383,7 @@ def get_data(
     for e in extra:
         e["data"] = base64.b64encode(e["data"].tobytes()).decode()
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
-    return {
+    return JSONResponse({
         "extra": extra,  # signals at another rate (SpO2, respiration...), each in its own unit
         # Artifact reduction, when asked for: whether it could be applied, and the kinds removed in this window.
         "ar": {"applied": w.ar is not None, "kinds": w.ar or []} if ar else None,
@@ -391,7 +396,7 @@ def get_data(
         "points": int(w.data.shape[1]),
         "encoding": "float32-le-base64",
         "data": base64.b64encode(w.data.astype("<f4").tobytes()).decode(),
-    }
+    })
 
 
 def _resolve_montage(db: Session, p: Principal, rec: Recording, montage: str):
@@ -502,6 +507,7 @@ def export_segment(
         raise HTTPException(422, str(exc)) from None
     audit.record(p.sub, "study.export", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"format": "edf", "start": start, "duration": duration, "anonymized": anonymize, "comments": comments})
+    give_back(request, db)  # a long segment takes a while to send
     # The file name never contains the patient's name.
     name = f"openviewer-{study.id[:8]}-{int(start)}s.edf"
     return StreamingResponse(chunks, media_type="application/octet-stream", headers={
@@ -551,25 +557,52 @@ def study_report(study_id: str, request: Request, p: Principal = Depends(current
     }
 
 
-_trend_cache: OrderedDict[tuple, dict] = OrderedDict()
+_trend_cache: OrderedDict[tuple, bytes] = OrderedDict()
+_trend_jobs: dict[tuple, Future] = {}
 _trend_lock = threading.Lock()
+# They take seconds of computing: one at a time, so that turning pages stays quick meanwhile.
+_trend_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trends")
+
+
+def _trends(key: tuple, rec: Recording) -> Future:
+    """The trends as JSON. Everyone who asks for the same ones shares one computation."""
+    def compute() -> bytes:
+        try:
+            out = json.dumps(compute_trends(rec), allow_nan=False, separators=(",", ":")).encode()
+            with _trend_lock:
+                _trend_cache[key] = out
+                while len(_trend_cache) > 32:
+                    _trend_cache.popitem(last=False)
+            return out
+        finally:
+            with _trend_lock:
+                _trend_jobs.pop(key, None)
+
+    with _trend_lock:
+        job = _trend_jobs.get(key)
+        if job is None:
+            if key in _trend_cache:
+                _trend_cache.move_to_end(key)
+                job = Future()
+                job.set_result(_trend_cache[key])
+            else:
+                job = _trend_jobs[key] = _trend_worker.submit(compute)
+        return job
 
 
 @router.get("/studies/{study_id}/trends")
-def get_trends(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
-    study, loc = load_study(db, request, p, study_id)
-    rec = _open_files(study, loc)
-    key = (study.id, rec.sample_count(), study.primary_sha256)
-    with _trend_lock:
-        cached = _trend_cache.get(key)
-    if cached is None:
-        cached = compute_trends(rec)
-        with _trend_lock:
-            _trend_cache[key] = cached
-            while len(_trend_cache) > 32:
-                _trend_cache.popitem(last=False)
-    audit.record(p.sub, "study.view_trends", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
-    return cached
+async def get_trends(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    def start() -> Future:
+        study, loc = load_study(db, request, p, study_id)
+        rec = _open_files(study, loc)
+        audit.record(p.sub, "study.view_trends", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+        job = _trends((study.id, rec.sample_count(), study.primary_sha256), rec)
+        give_back(request, db)
+        return job
+
+    job = await run_in_threadpool(start)
+    # Waiting here takes no thread. Shielded: one reader leaving must not cancel it for the others.
+    return Response(await asyncio.shield(asyncio.wrap_future(job)), media_type="application/json")
 
 
 @router.get("/studies/{study_id}/seizure-burden")
@@ -724,14 +757,14 @@ def live_state(study_id: str, request: Request, p: Principal = Depends(current_p
     viewers = db.scalars(
         select(StudyPresence).where(StudyPresence.study_id == study.id, StudyPresence.last_seen > now - PRESENCE_WINDOW)
     ).all()
-    return {
+    return JSONResponse({
         "annotations_rev": study.annotations_rev or 0,
         "duration_seconds": study.duration_seconds,
         "viewers": sorted({v.name for v in viewers if v.sub != p.sub}),
-    }
+    })
 
 
-def _writeback(db: Session, loc: Location, study: Study) -> str | None:
+def _writeback(db: Session, loc: Location, study: Study, *, shared: bool = True) -> str | None:
     if study.format != "lay-dat":
         # Formats such as EDF are not rewritten; comments live in the database
         # (and can be exported) so the original recording stays untouched.
@@ -743,7 +776,7 @@ def _writeback(db: Session, loc: Location, study: Study) -> str | None:
         db.commit()
         return None
     try:
-        write_annotations(db, loc, study)
+        write_annotations(db, loc, study, shared=shared)
         return None
     except WritebackError:
         return ("Saved in OpenViewer, but not yet written to the study file. "
@@ -756,7 +789,8 @@ def list_annotations(study_id: str, request: Request, p: Principal = Depends(cur
     rows = db.scalars(
         select(Annotation).where(Annotation.study_id == study.id, Annotation.deleted.is_(False)).order_by(Annotation.onset)
     ).all()
-    return {"items": [annotation_out(a, p) for a in rows]}
+    # Everyone with the study open asks again whenever anyone comments: skip FastAPI's re-encoding of each.
+    return JSONResponse({"items": [annotation_out(a, p) for a in rows]})
 
 
 @router.post("/studies/{study_id}/annotations", status_code=201)
@@ -862,7 +896,7 @@ def retry_writeback(
     p: Principal = Depends(require_roles(ROLE_USER, ROLE_ADMIN)), db: Session = Depends(get_db),
 ):
     study, loc = load_study(db, request, p, study_id)
-    warning = _writeback(db, loc, study)
+    warning = _writeback(db, loc, study, shared=False)  # asked for: look at the file itself
     audit.record(p.sub, "annotation.sync", actor_name=p.display, study_id=study.id, ip=p.ip,
                  outcome="failure" if warning else "success")
     return {"warning": warning}
