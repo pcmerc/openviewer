@@ -113,12 +113,16 @@ def _load_app_annotations(db: Session, study_id: str) -> list[Annotation]:
     return list(db.scalars(stmt).all())
 
 
-def write_annotations(db: Session, loc: Location, study: Study) -> None:
+def write_annotations(db: Session, loc: Location, study: Study, *, shared: bool = False) -> None:
     """Serialize the study's current app comments into its .lay file.
 
     Safe under concurrency: the comment list is read *after* the per-study lock
     is taken (thread lock + PostgreSQL advisory lock across instances), so the
     last writer always writes the complete, current set.
+
+    Several readers commenting at once wait here for each other. With
+    ``shared``, one whose comment an earlier writer already included leaves
+    the file alone, so many comments take only a few writes.
     """
     if not loc.allow_comment_writeback:
         for a in _load_app_annotations(db, study.id):
@@ -128,12 +132,17 @@ def write_annotations(db: Session, loc: Location, study: Study) -> None:
     with study_lock(db, study.id):
         anns = _load_app_annotations(db, study.id)
         try:
+            live = sorted((a for a in anns if not a.deleted), key=lambda a: (a.onset, a.created_at))
+            lines = {a.id: LayComment(time=a.onset, duration=a.duration, text=display_text(a)).serialize() for a in live}
+            # The line itself is compared, not only the state: a comment changed while another
+            # writer was busy can be marked written although the file has its earlier text.
+            if shared and all(a.writeback_state == "written" and a.file_line == lines.get(a.id) for a in anns):
+                db.commit()
+                return
             path = _lay_path(loc, study)
             _, raw = read_lay(path)
             sha = hashlib.sha256(raw).hexdigest()
             remove = {a.file_line for a in anns if a.file_line}
-            live = sorted((a for a in anns if not a.deleted), key=lambda a: (a.onset, a.created_at))
-            lines = {a.id: LayComment(time=a.onset, duration=a.duration, text=display_text(a)).serialize() for a in live}
             new_raw = replace_comment_lines(raw, remove, [lines[a.id] for a in live])
             if new_raw != raw:
                 _atomic_write(path, new_raw, sha)

@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     environment: Literal["production", "staging", "development", "test"] = "production"
 
     database_url: str = "postgresql+psycopg://openviewer@localhost/openviewer"
+    # The most database connections one replica opens. All replicas together must stay under
+    # the database's max_connections. Ten are kept for background work and audit events; up to
+    # 32 of the others each serve one request (see capacity.py).
+    db_connections: int = Field(default=30, ge=12, le=200)
     # Apply database migrations at startup. Off in production: run
     # "alembic upgrade head" as a deploy step so schema changes are deliberate.
     auto_migrate: bool = False

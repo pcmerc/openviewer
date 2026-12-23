@@ -17,6 +17,7 @@ from .api import (
     admin, auth_routes, compare as compare_api, coverage as coverage_api, daily as daily_api, dashboard, detections, documents, mfa_routes, montages, notifications,
     phrases, reports, search, studies, videos,
 )
+from .capacity import LimitRequests, at_once
 from .config import get_settings
 from .locations import load_locations
 from .reporting import backfill_search_text
@@ -38,7 +39,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        dbmod.init_engine(settings.database_url)
+        dbmod.init_engine(settings.database_url, settings.db_connections)
         dbmod.ensure_schema(settings.auto_migrate)
         with dbmod.session_factory()() as db:
             n = backfill_search_text(db)  # reports written before search existed
@@ -67,6 +68,9 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url="/api/openapi.json" if docs else None,
     )
+
+    # Added first, so it runs inside the one below: the access log then includes the time a request waited.
+    app.add_middleware(LimitRequests, limit=at_once(settings.db_connections))
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -118,7 +122,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     app.include_router(daily_api.router)
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz():
+    async def healthz():  # async: answered even when every worker thread is busy
         return {"ok": True}
 
     static = settings.static_dir

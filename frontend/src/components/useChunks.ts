@@ -20,6 +20,10 @@ interface Entry {
 }
 
 const MAX_ENTRIES = 40;
+// Dragging along the timeline passes hundreds of pages. Only a few load at a time, the newest
+// first, and those passed before their turn came are dropped (and asked for again if needed).
+const MAX_LOADING = 4;
+const MAX_WAITING = 6;
 
 /**
  * Fetches and caches fixed-size time chunks of filtered, montaged waveform data.
@@ -28,13 +32,26 @@ const MAX_ENTRIES = 40;
  */
 export function useChunks(studyId: string, p: ChunkParams) {
   const cache = useRef(new Map<string, Entry>());
+  const loading = useRef(0);
+  const waiting = useRef<{ key: string; load: () => Promise<void> }[]>([]);
   const [version, setVersion] = useState(0);
   const keyBase = `${p.montage}|${p.lff}|${p.hff}|${p.notch}|${p.chunk}|${p.maxPoints}|${p.rev ?? 0}|${p.ar ? 1 : 0}`;
 
   useEffect(() => {
     cache.current.clear();
+    waiting.current = [];
     setVersion((v) => v + 1);
   }, [keyBase, studyId]);
+
+  const next = useCallback(() => {
+    while (loading.current < MAX_LOADING && waiting.current.length) {
+      loading.current++;
+      waiting.current.pop()!.load().finally(() => {
+        loading.current--;
+        next();
+      });
+    }
+  }, []);
 
   const get = useCallback(
     (k: number): WindowData | undefined => {
@@ -48,7 +65,7 @@ export function useChunks(studyId: string, p: ChunkParams) {
       if (!e || (stale && !e.loading) || (e.error && Date.now() - e.fetchedAt > 5000)) {
         e = { ...(e ?? {}), loading: true, error: false, fetchedAt: Date.now() };
         c.set(key, e);
-        api
+        const load = () => api
           .window(studyId, { start: k * p.chunk, duration: p.chunk, montage: p.montage, lff: p.lff, hff: p.hff, notch: p.notch, max_points: p.maxPoints, ar: p.ar || undefined })
           .then((d) => {
             c.set(key, { data: d, fetchedAt: Date.now() });
@@ -59,10 +76,18 @@ export function useChunks(studyId: string, p: ChunkParams) {
             c.set(key, { error: true, fetchedAt: Date.now() });
             setVersion((v) => v + 1);
           });
+        waiting.current.push({ key, load });
+        if (waiting.current.length > MAX_WAITING) {
+          const passed = waiting.current.shift()!.key;
+          const old = c.get(passed);
+          if (old?.data) old.loading = false;
+          else c.delete(passed);
+        }
+        next();
       }
       return e.data;
     },
-    [keyBase, studyId, p.chunk, p.montage, p.lff, p.hff, p.notch, p.maxPoints, p.ar],
+    [keyBase, studyId, next, p.chunk, p.montage, p.lff, p.hff, p.notch, p.maxPoints, p.ar],
   );
 
   const isLoading = useCallback(

@@ -369,27 +369,42 @@ def rhythmicity(f: np.ndarray, pxx: np.ndarray) -> np.ndarray:
     follows a smooth slope. A line is fitted to log power against log
     frequency for each signal (twice: the second fit leaves out the peaks
     the first one found), and what rises above it is the rhythmic part.
-    ``pxx`` is (signals, frequencies); the result covers ``f`` and is the
+    ``pxx`` is (..., signals, frequencies); the result covers ``f`` and is the
     mean of the two signals where the rhythm is strongest, so a focal rhythm
     is not diluted and one noisy channel does not carry the row.
     """
-    x = np.log10(f)[None, :]
+    x = np.log10(f)
     y = 10 * np.log10(pxx + 1e-9)
     w = np.ones_like(y)
     fit = y
     for _ in range(2):
-        sw, sx, sy = w.sum(1), (w * x).sum(1), (w * y).sum(1)
-        sxx, sxy = (w * x * x).sum(1), (w * x * y).sum(1)
+        sw, sx, sy = w.sum(-1), (w * x).sum(-1), (w * y).sum(-1)
+        sxx, sxy = (w * x * x).sum(-1), (w * x * y).sum(-1)
         det = sw * sxx - sx * sx
         det[det == 0] = 1.0
         slope = (sw * sxy - sx * sy) / det
         icpt = (sy - slope * sx) / np.maximum(sw, 1.0)
-        fit = slope[:, None] * x + icpt[:, None]
+        fit = slope[..., None] * x + icpt[..., None]
         w = ((y - fit) < 3.0).astype(float)
     prom = np.clip(y - fit, 0.0, RHYTHM_MAX_DB)
-    if prom.shape[0] >= 2:
-        return np.sort(prom, axis=0)[-2:].mean(axis=0)
-    return prom[0]
+    if prom.shape[-2] >= 2:
+        return np.sort(prom, axis=-2)[..., -2:, :].mean(axis=-2)
+    return prom[..., 0, :]
+
+
+def _epoch_blocks(info: Recording, starts: np.ndarray, n: int, shortest: int, size: int = 32):
+    """The epochs of ``n`` samples at ``starts`` (seconds), ``size`` at a time, up to the first one cut too short."""
+    block: list[np.ndarray] = []
+    for t0 in starts:
+        raw, _ = info.read(int(t0 * info.sampling_rate), n)
+        if raw.shape[1] < shortest:
+            break
+        if block and (len(block) == size or raw.shape != block[0].shape):
+            yield np.stack(block)
+            block = []
+        block.append(raw)
+    if block:
+        yield np.stack(block)
 
 
 def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.0) -> dict:
@@ -420,46 +435,41 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
     suppression = {k: [] for k in groups}
     sos_supp = sps.butter(2, [0.5, min(30.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 64 else None
     sos_aeeg = sps.butter(2, [2.0, min(15.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 32 else None
-    for t0 in starts:
-        raw, _ = info.read(int(t0 * fs), epoch_n)
-        if raw.shape[1] < nper:
-            break
+    seg = max(1, int(0.5 * fs))
+    for raw in _epoch_blocks(info, starts, epoch_n, nper):  # (epochs, channels, samples)
         for name, pairs in groups.items():
-            sigs = np.stack([raw[p] - (raw[m] if m is not None else 0) for p, m in pairs])
-            f, pxx = sps.welch(sigs, fs=fs, nperseg=nper, axis=1)
+            sigs = np.stack([raw[:, p] - (raw[:, m] if m is not None else 0) for p, m in pairs], axis=1)
+            f, pxx = sps.welch(sigs, fs=fs, nperseg=nper, axis=-1)
             if freqs is None:
                 fmask = (f >= 0.5) & (f <= min(30.0, fs / 2))
                 freqs = f[fmask]
                 rmask = (f >= RHYTHM_BAND[0]) & (f <= min(RHYTHM_BAND[1], fs / 2 - 1))
                 amask = (f >= ASYMMETRY_BAND[0]) & (f <= min(ASYMMETRY_BAND[1], fs / 2 - 1))
-            mean_p = pxx.mean(axis=0)
+            mean_p = pxx.mean(axis=1)
             if rmask.sum() >= 8:
-                rhythm[name].append(rhythmicity(f[rmask], pxx[:, rmask]))
-            side_power[name].append(float(mean_p[amask].sum()))
-            spec[name].append(10 * np.log10(mean_p[fmask] + 1e-6))
-            tot = float(mean_p[fmask].sum()) + 1e-12
+                rhythm[name].extend(rhythmicity(f[rmask], pxx[..., rmask]))
+            side_power[name].extend(mean_p[:, amask].sum(axis=1).tolist())
+            spec[name].extend(10 * np.log10(mean_p[:, fmask] + 1e-6))
+            tot = mean_p[:, fmask].sum(axis=1).astype(float) + 1e-12
             band_abs = {}
             for b, (lo, hi) in BANDS.items():
-                bm = (f >= lo) & (f < hi)
-                band_abs[b] = float(mean_p[bm].sum())
-                bands[name][b].append(band_abs[b] / tot)
+                band_abs[b] = mean_p[:, (f >= lo) & (f < hi)].sum(axis=1).astype(float)
+                bands[name][b].extend((band_abs[b] / tot).tolist())
             # Alpha/delta ratio: falls with focal or diffuse slowing (e.g. ischemia).
-            adr[name].append(round(band_abs["alpha"] / (band_abs["delta"] + 1e-12), 4))
+            adr[name].extend(np.round(band_abs["alpha"] / (band_abs["delta"] + 1e-12), 4).tolist())
             # Suppression ratio: % of 0.5 s segments where every channel stays within ±5 µV.
             if sos_supp is not None:
-                filt = np.abs(sps.sosfiltfilt(sos_supp, sigs.astype(np.float64), axis=1))
-                seg = max(1, int(0.5 * fs))
-                k = filt.shape[1] // seg
-                peak = filt[:, : k * seg].reshape(filt.shape[0], k, seg).max(axis=(0, 2))
-                suppression[name].append(round(100.0 * float((peak < 5.0).mean()) if k else 0.0, 1))
+                filt = np.abs(sps.sosfiltfilt(sos_supp, sigs.astype(np.float64), axis=-1))
+                k = filt.shape[-1] // seg
+                peak = filt[..., : k * seg].reshape(*filt.shape[:2], k, seg).max(axis=(1, 3))
+                suppression[name].extend(np.round(100.0 * (peak < 5.0).mean(axis=1), 1).tolist() if k else [0.0] * len(raw))
         if sos_aeeg is not None:
             for name, (p, m) in aeeg_pairs.items():
-                y = np.abs(sps.sosfiltfilt(sos_aeeg, (raw[p] - raw[m]).astype(np.float64)))
-                seg = max(1, int(0.5 * fs))
-                k = len(y) // seg
-                env = 2 * y[: k * seg].reshape(k, seg).max(axis=1)  # peak-to-peak estimate
-                aeeg[name]["min"].append(float(np.percentile(env, 10)))
-                aeeg[name]["max"].append(float(np.percentile(env, 90)))
+                y = np.abs(sps.sosfiltfilt(sos_aeeg, (raw[:, p] - raw[:, m]).astype(np.float64), axis=-1))
+                k = y.shape[-1] // seg
+                env = 2 * y[:, : k * seg].reshape(len(y), k, seg).max(axis=2)  # peak-to-peak estimate
+                aeeg[name]["min"].extend(np.percentile(env, 10, axis=1).tolist())
+                aeeg[name]["max"].extend(np.percentile(env, 90, axis=1).tolist())
     ncols = len(next(iter(spec.values()))) if spec else 0
     # Asymmetry index: +1 all the power on the right, -1 all on the left, 0 equal.
     asymmetry = {}

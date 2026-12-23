@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from .. import audit, video_convert
 from .. import db as dbmod
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles
+from ..capacity import give_back
 from ..config import get_settings
 from ..db import get_db
 from ..locations import Location
@@ -165,8 +166,7 @@ def stream_video(study_id: str, video_id: str, request: Request, p: Principal = 
     first, last = rng if rng else (0, size - 1)
     length = max(0, last - first + 1)
     audit.record(p.sub, "video.view", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
-    # A stream can stay open for minutes: give the database connection back first.
-    db.close()
+    give_back(request, db)  # a stream can stay open for minutes
 
     def body():
         try:

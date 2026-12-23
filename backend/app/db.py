@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session, sessionmaker
 _engine: Engine | None = None
 _factory: sessionmaker[Session] | None = None
 
-def init_engine(url: str) -> Engine:
+def init_engine(url: str, connections: int = 30) -> Engine:
+    """``connections`` is the most this process opens. They are opened as needed and then kept."""
     global _engine, _factory
-    kwargs: dict = {"pool_pre_ping": True}
+    kwargs: dict = {"pool_pre_ping": True, "pool_size": connections, "max_overflow": 0}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
     _engine = create_engine(url, **kwargs)

@@ -265,12 +265,15 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
     setEditMontage(false);
   };
 
-  // Prefetch neighbours.
+  // Prefetch neighbours, once a page has been on screen for a moment (not while dragging along the timeline).
+  const nearK = Math.floor(t / tb);
   useEffect(() => {
-    const k = Math.floor(t / tb);
-    get(k + 2);
-    if (k > 0) get(k - 1);
-  }, [t, tb, get, version]);
+    const timer = setTimeout(() => {
+      get(nearK + 2);
+      if (nearK > 0) get(nearK - 1);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [nearK, get, version]);
 
   // ----- review coverage: the pages that have been on this reader's screen
   const pageK = Math.floor(t / tb + 1e-6);
