@@ -70,7 +70,16 @@ Browser (React SPA)  ──HTTPS──>  ALB (TLS, WAF)  ──>  OpenViewer con
   In a test with 5,000 studies, one replica answered about 50 of these requests
   a second (about 29 with 50,000 studies), with PostgreSQL and the test client
   sharing its four cores. Each visible list makes two every 15 seconds; add
-  replicas from there, and measure with your own load.
+  replicas from there, and measure with your own load (see [Load test](#load-test)).
+* **A limit on requests at once.** A replica works on as many requests as its
+  database connections can serve (`OV_DB_CONNECTIONS`, 20 with the default of
+  30), and the others wait their turn. A request that waited 30 seconds is
+  answered with 503. `/healthz` never waits, so a busy replica is not taken for
+  a dead one.
+* **Many readers in one study.** Its trends are computed once per replica and
+  shared. Comments saved at the same moment go into the study file together.
+  While someone drags along the timeline, the browser loads at most four pages
+  at a time and drops those already passed.
 * **Comment write-back** takes a per-study lock (in-process and a PostgreSQL
   advisory lock across replicas). It then reads the current comment set,
   rewrites only the comment lines this app owns, writes a temp file, re-checks
@@ -557,6 +566,10 @@ and commit, from `OV_VERSION` and `OV_REVISION`, which are set at build time.
   on Fargate. **NFS and SMB shares need EC2-backed ECS or EKS** (host mounts
   or the NFS / SMB CSI drivers), because Fargate mounts only EFS.
 * **Database:** RDS PostgreSQL 16 with TLS (`sslmode=verify-full`).
+* **Database connections:** each replica opens up to `OV_DB_CONNECTIONS`
+  (default 30, at least 12). Keep the sum over all replicas, with room for the
+  extra ones during a rolling update, below the database's `max_connections`.
+* **Health check:** `/healthz`.
 * **Mounts:** read access for review; write access where
   `allow_comment_writeback` is on. After a write-back, the `.lay` is owned by
   the container's UID (10001), so ensure the recording system can still
@@ -592,6 +605,64 @@ cannot race. After changing `models.py`, generate a revision with
 `alembic revision --autogenerate -m "..."` from `backend/`, review it, and run
 the tests: `test_migrations_match_models` fails if models and migrations
 disagree.
+
+## Load test
+
+`backend/tools/load_test.py` imitates readers and reports how long they wait.
+Each sends what the browser sends: lists refresh, pages turn and load ahead,
+comments reach everyone in the study, video plays and is scrubbed. More readers
+join in each step until a limit is exceeded.
+
+Run it against a **separate test server with an empty database**, never the real
+one: it signs in as made-up readers, writes comments and fills the audit log. It
+needs development sign-in, which production refuses, and stops if the server
+holds any study it did not make.
+
+1. Make the studies on the storage you want to measure (3.1 GB; see `--help` for
+   other sizes). This step needs numpy, the test itself only Python 3.11.
+
+   ```bash
+   python backend/tools/load_test.py studies /mnt/loadtest
+   ```
+
+2. Start the test server as you would in production (same size, replicas, load
+   balancer and kind of database), reachable only from your own network, with
+   `/mnt/loadtest` as its only location (`allow_comment_writeback: true` to
+   include writing comments to the files) and these settings instead of the
+   sign-in ones:
+
+   ```
+   OV_ENVIRONMENT=staging
+   OV_DEV_AUTH_ENABLED=true
+   OV_MFA_POLICY=off
+   ```
+
+3. Run it from another machine, first with everyday use, then with everyone in
+   the same study, playing its video and commenting:
+
+   ```bash
+   python backend/tools/load_test.py run https://openviewer-test.example.internal --readers 50,100,200,400
+   ```
+
+   ```bash
+   python backend/tools/load_test.py run https://openviewer-test.example.internal --readers 10,25,50,100 --reading 100 --studies-open 1 --video 100 --comment-every 20
+   ```
+
+Remove the test server and its database afterwards.
+
+For orientation, **one replica** on a four-core machine it shared with PostgreSQL
+and the test itself, with the studies on a local disk:
+
+| Readers doing this at once | Passed with | Over the limits with |
+| --- | --- | --- |
+| Half have the list open, half read different studies | 150 | 200 |
+| All read the same study, a comment from each every 2 minutes | 75 | 100 |
+| All in the same study, playing and scrubbing its video, a comment from each every 20 seconds | 25 | 50 |
+
+A replica uses about one CPU core for this, and then needs company: two replicas
+carried 50 of the last kind. Network storage is slower than a local disk, so
+measure with your own. The studies fit in memory here; for the storage itself,
+make more of them than the server's memory holds.
 
 ## Local development
 
