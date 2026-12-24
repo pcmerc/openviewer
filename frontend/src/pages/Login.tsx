@@ -2,7 +2,7 @@ import { Activity, KeyRound, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 
-export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void; expired: boolean }) {
+export default function Login({ onLoggedIn, expired, signOutFailed }: { onLoggedIn: () => void; expired: boolean; signOutFailed: boolean }) {
   const [mode, setMode] = useState<"sso" | "dev" | "unconfigured" | null>(null);
   const [providers, setProviders] = useState<{ id: string; label: string; login_path: string }[]>([]);
   const [user, setUser] = useState("clinician");
@@ -56,6 +56,11 @@ export default function Login({ onLoggedIn, expired }: { onLoggedIn: () => void;
 
         <div className="stack">
           {expired && <div className="warn-banner">Your session ended. Please sign in again.</div>}
+          {signOutFailed && (
+            <div className="error-banner" role="alert">
+              The server could not be reached, so you may still be signed in. Close the browser, or reload this page and sign out again.
+            </div>
+          )}
           {loginError === "no_role" && (
             <div className="error-banner">Your account isn't assigned to an OpenViewer role. Contact your administrator.</div>
           )}

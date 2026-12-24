@@ -8,6 +8,7 @@ and seizure candidates a reader confirmed. Nothing here detects seizures.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 
 _SEIZURE_RE = re.compile(r"\b(seizures?|status epilepticus)\b", re.I)
 _UNSURE_RE = re.compile(r"possible|probable|suspect|query|\?", re.I)
@@ -45,7 +46,17 @@ def worst_hour(merged: list[tuple[float, float]], duration: float) -> float:
     span = min(HOUR, duration)
     # The worst window starts at a seizure's start or ends at a seizure's end.
     starts = {s for s, _ in merged} | {e - span for _, e in merged}
-    return max(_overlap(merged, a, a + span) for a in (min(max(0.0, x), max(0.0, duration - span)) for x in starts))
+    ends = [e for _, e in merged]  # in order, like the starts: the stretches don't overlap
+    before = [0.0]
+    for s, e in merged:
+        before.append(before[-1] + e - s)
+
+    def until(t: float) -> float:  # seizure seconds before t
+        i = bisect_right(ends, t)
+        return before[i] + (max(0.0, t - merged[i][0]) if i < len(merged) else 0.0)
+
+    windows = (min(max(0.0, x), max(0.0, duration - span)) for x in starts)
+    return max(until(a + span) - until(a) for a in windows)
 
 
 def summarize(intervals: list[tuple[float, float]], duration: float) -> dict:

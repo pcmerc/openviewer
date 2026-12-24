@@ -16,6 +16,8 @@ from datetime import datetime
 
 import numpy as np
 
+from ..safefile import StudyFile
+
 
 # Test dates as the supported headers write them.
 DATE_FORMATS = ("%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y", "%m/%d/%y", "%Y%m%d")
@@ -77,10 +79,12 @@ class Recording(ABC):
     supports_writeback: bool = False
     # Files that make up the recording (for change detection), primary file first.
     files: list[str]
+    sources: list[StudyFile]  # the same files, open
 
     def __init__(self) -> None:
         self.sample_times = []
         self.files = []
+        self.sources = []
         self.extra: list[ExtraSignal] = []
 
     def read_extra(self, index: int, start_sample: int, n_samples: int) -> tuple[np.ndarray, int]:
@@ -90,6 +94,11 @@ class Recording(ABC):
     @property
     def waveform_count(self) -> int:
         return len(self.channels)
+
+    @property
+    def values_per_second(self) -> float:
+        """How many values reading one second takes, for judging what a request would cost."""
+        return self.sampling_rate * max(1, self.waveform_count)
 
     @abstractmethod
     def sample_count(self) -> int:
@@ -105,4 +114,4 @@ class Reader:
     id: str
     name: str
     extensions: tuple[str, ...]  # lower-case, with dot
-    open: callable = field(repr=False)  # (path: str, location_contains: callable) -> Recording
+    open: callable = field(repr=False)  # (path: str, location folder: str | None) -> Recording

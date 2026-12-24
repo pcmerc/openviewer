@@ -7,12 +7,12 @@ import re
 from . import acns
 
 NOT_ASSESSED = "Not assessed"
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+")
 
 
 def name_key(name: str) -> frozenset[str]:
     """A patient name as a set of words, so "Doe, Jane" and "Jane Doe" compare equal."""
-    return frozenset(_WORD_RE.findall((name or "").lower()))
+    return frozenset(_WORD_RE.findall((name or "").casefold()))
 
 
 def _fmt(seconds: float) -> str:

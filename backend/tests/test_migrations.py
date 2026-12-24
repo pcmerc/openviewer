@@ -127,3 +127,19 @@ def test_review_state_migration_round_trip(app_env):
     command.downgrade(dbmod._alembic_config(), "0004")
     assert "review_state" not in {c["name"] for c in inspect(eng).get_columns("studies")}
     dbmod.migrate()
+
+
+def test_study_files_are_read_again_and_impossible_values_dropped(app_env):
+    from alembic import command
+
+    eng = _engine(app_env)
+    command.upgrade(dbmod._alembic_config(), "0004")
+    _insert_old_studies(eng, [("a.lay", "lay-dat"), ("b.edf", "edf"), ("c.lay", "lay-dat")])
+    command.upgrade(dbmod._alembic_config(), "0023")
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE studies SET primary_mtime_ns = 5, sampling_rate = 256, duration_seconds = 60"))
+        conn.execute(text("UPDATE studies SET sampling_rate = :x, duration_seconds = :x WHERE rel_path = 'c.lay'"), {"x": float("inf")})
+    dbmod.migrate()
+    with eng.connect() as conn:
+        rows = conn.execute(text("SELECT rel_path, primary_mtime_ns, sampling_rate, duration_seconds FROM studies ORDER BY rel_path")).all()
+    assert [tuple(r) for r in rows] == [("a.lay", 0, 256, 60), ("b.edf", 5, 256, 60), ("c.lay", 0, 0, 0)]

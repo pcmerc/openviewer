@@ -14,7 +14,7 @@ def _export(client, study_id, **params):
 def _read_back(tmp_path, content):
     path = tmp_path / "out.edf"
     path.write_bytes(content)
-    return open_recording(str(path), lambda p: True), content
+    return open_recording(str(path)), content
 
 
 def test_export_round_trip_anonymized(client, study_root, tmp_path):
@@ -32,7 +32,7 @@ def test_export_round_trip_anonymized(client, study_root, tmp_path):
     assert raw[168:184] == b"01.01.8500.00.00" and raw[192:197] == b"EDF+C"
     assert b"Alpha" not in raw and b"SYNTH" not in raw
 
-    src = open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True)
+    src = open_recording(str(study_root / "icu" / "alpha.lay"))
     assert out.sampling_rate == src.sampling_rate and len(out.channels) == len(src.channels)
     assert out.sample_count() == 20 * src.sampling_rate
     a, _ = src.read(int(10 * src.sampling_rate), out.sample_count())

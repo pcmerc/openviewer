@@ -16,7 +16,8 @@ _factory: sessionmaker[Session] | None = None
 def init_engine(url: str, connections: int = 30) -> Engine:
     """``connections`` is the most this process opens. They are opened as needed and then kept."""
     global _engine, _factory
-    kwargs: dict = {"pool_pre_ping": True, "pool_size": connections, "max_overflow": 0}
+    # hide_parameters: an error's text would otherwise include the values, which can be patient data.
+    kwargs: dict = {"hide_parameters": True, "pool_pre_ping": True, "pool_size": connections, "max_overflow": 0}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
     _engine = create_engine(url, **kwargs)

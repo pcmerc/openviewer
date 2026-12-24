@@ -29,8 +29,8 @@ import json
 import logging
 import os
 import queue
+import resource
 import shutil
-import stat
 import subprocess
 import threading
 import time
@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .config import get_settings
+from .safefile import open_regular
 
 log = logging.getLogger("openviewer.video.convert")
 
@@ -48,6 +49,7 @@ MAX_HEIGHT = 720
 BEAT_S = 10.0  # how often the markers of work in hand are refreshed
 STALE_S = 90.0  # a marker older than this was left by a server that stopped
 FAILED_KEEP_S = 7 * 86400
+FFMPEG_MEMORY = 4 * 1024 ** 3
 MAX_QUEUE = 2000
 
 
@@ -59,6 +61,7 @@ class Source:
     path: str  # absolute, already checked to be inside its location
     study_id: str
     video_id: str
+    root: str | None = None  # the location's folder, which the file must be in
 
 
 def cache_key(location_id: str, study_id: str, video_id: str, size: int, mtime_ns: int) -> str:
@@ -154,13 +157,12 @@ def _command(ffmpeg: str, src: str, dst: str) -> list[str]:
     ]
 
 
-def _open_source(path: str) -> int:
-    """The source file, open for reading. It must be a regular file; a link is not followed."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise OSError("not a regular file")
-    return fd
+def _limit_memory(proc: subprocess.Popen) -> None:
+    """A crafted file must cost its own conversion, not the server's memory."""
+    try:
+        resource.prlimit(proc.pid, resource.RLIMIT_AS, (FFMPEG_MEMORY, FFMPEG_MEMORY))
+    except (AttributeError, OSError, ValueError):
+        pass  # not available here, or it has already ended
 
 
 def _probe_created(fd: int) -> datetime | None:
@@ -216,12 +218,13 @@ def convert(src: Source) -> tuple[bool, datetime | None]:
     started = time.monotonic()
     try:
         _remove(part, failed)
-        fd = _open_source(src.path)
+        fd = open_regular(src.path, src.root)
         created = _probe_created(fd)
         # The copy is patient video: readable by this service only.
         os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         proc = subprocess.Popen(_command(ffmpeg, f"/dev/fd/{fd}", part), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, env=_env(), cwd=s.video_convert_dir, pass_fds=(fd,))
+        _limit_memory(proc)
         code = None
         while code is None:
             try:

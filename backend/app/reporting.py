@@ -28,8 +28,8 @@ MAX_SECTION_CHARS = 8000
 MAX_ADDENDUM_CHARS = 4000
 MAX_TEMPLATES = 30
 
-# Control characters other than tab and newline.
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Control characters other than tab and newline, and halves of characters, which can't be sent or stored.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 def clean_text(text: str, max_len: int) -> str:

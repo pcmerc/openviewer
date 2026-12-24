@@ -17,6 +17,7 @@ Example::
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+log = logging.getLogger("openviewer.locations")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
@@ -88,4 +90,9 @@ def parse_locations(data: dict) -> dict[str, Location]:
 
 def load_locations(path: str) -> dict[str, Location]:
     with open(path, encoding="utf-8") as fh:
-        return parse_locations(yaml.safe_load(fh) or {})
+        out = parse_locations(yaml.safe_load(fh) or {})
+    for a in out.values():
+        for b in out.values():
+            if a.id != b.id and a.contains(b.path):
+                log.warning("location %s contains location %s: people with access to the first see the studies of both", a.id, b.id)
+    return out

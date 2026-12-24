@@ -58,9 +58,10 @@ def wrap(text: str, font: str, size: float, max_w: float) -> list[str]:
                 out.append(line)
                 line = ""
             while width(word, font, size) > max_w:  # a very long word: cut it
-                n = len(word)
-                while n > 1 and width(word[:n], font, size) > max_w:
-                    n -= 1
+                n, used = 0, 0.0
+                while n < len(word) and (used := used + width(word[n], font, size)) <= max_w:
+                    n += 1
+                n = max(1, n)
                 out.append(word[:n])
                 word = word[n:]
             line = word

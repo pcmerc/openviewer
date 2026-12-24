@@ -149,8 +149,10 @@ def test_file_comments_read_only_and_author_only(client):
 
 
 def test_dev_role_cannot_annotate_or_read_audit(client):
-    csrf = dev_login(client, "devon", ["ov-dev", "eeg-icu"])
+    dev_login(client, "alice")
     st = first_study(client)
+    csrf = dev_login(client, "devon", ["ov-dev", "eeg-icu"])
+    assert client.get("/api/studies").json()["items"] == []  # diagnostics only, no patients
     r = client.post(f"/api/studies/{st['id']}/annotations", json={"onset": 1, "text": "x"}, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 403
     status = client.get("/api/admin/status")

@@ -220,13 +220,13 @@ def test_videos_found_timed_streamed_and_aligned(client, monkeypatch):
     assert {"files": 2, "reset": False, "shift_s": -2.5, "video": a["id"]} in [e["detail"] for e in aligns]
     assert "alpha" not in json.dumps(views + aligns)
 
-    # Someone without the location sees nothing; a read-only role can watch but not align.
+    # Someone without the location sees nothing, and neither does the diagnostics role.
     dev_login(client, "bob", ["ov-user", "eeg-emu"])
     assert client.get(url).status_code == 404 and client.get(s).status_code == 404
     hd = {"X-CSRF-Token": dev_login(client, "dana", ["ov-dev", "eeg-icu"])}
-    assert client.get(s, headers={"Range": "bytes=0-9"}).status_code == 206
-    assert client.get(url).json()["can_align"] is False
+    assert client.get(url).status_code == 404 and client.get(s).status_code == 404
     assert client.put(f"{url}/{a['id']}/align", json={"start": 1}, headers=hd).status_code == 403
+    dev_login(client, "alice")
 
     # A file that vanished is no longer offered.
     os.remove(os.path.join(d, "alpha_2026-12-15_09-00-30.mp4"))

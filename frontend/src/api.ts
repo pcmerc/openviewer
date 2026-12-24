@@ -659,10 +659,11 @@ export const api = {
   adminSetMfaPolicy: (policy: MfaPolicy) => request<MfaPolicyInfo>("PUT", "/api/admin/mfa-policy", { policy }),
 
   studies: (f: StudyFilters, background = false) =>
+    // In the body, not the address: it can hold a patient's name or MRN, and proxies log addresses.
     request<StudyList>(
-      "GET",
-      `/api/studies?${qs({ ...f, sort: f.sort === "recent" ? "" : f.sort })}`,
-      undefined,
+      "POST",
+      "/api/studies/list",
+      Object.fromEntries(Object.entries(f).filter(([, v]) => v !== null && v !== undefined && v !== "")),
       { background },
     ),
   coverage: (id: string) => request<Coverage>("GET", `/api/studies/${encodeURIComponent(id)}/coverage`, undefined, { background: true }),
@@ -794,9 +795,9 @@ export const api = {
   deleteMontage: (id: string) => request<{ ok: boolean }>("DELETE", `/api/montages/${encodeURIComponent(id)}`),
   categories: () => request<{ items: string[] }>("GET", "/api/categories"),
   saveCategories: (items: string[]) => request<{ items: string[] }>("PUT", "/api/admin/categories", { items }),
-  adminStatus: () => request<AdminStatus>("GET", "/api/admin/status"),
-  adminProblems: (removed = false) =>
-    request<ProblemList>("GET", `/api/admin/problems${removed ? "?removed=true" : ""}`),
+  adminStatus: (background = false) => request<AdminStatus>("GET", "/api/admin/status", undefined, { background }),
+  adminProblems: (removed = false, background = false) =>
+    request<ProblemList>("GET", `/api/admin/problems${removed ? "?removed=true" : ""}`, undefined, { background }),
   removeMissing: (ids: string[]) =>
     request<{ deleted: number; archived: number; skipped: number }>("POST", "/api/admin/problems/remove", { ids }),
   restoreMissing: (id: string) => request<{ ok: boolean }>("POST", `/api/admin/problems/${encodeURIComponent(id)}/restore`),

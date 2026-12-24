@@ -7,6 +7,7 @@ from scipy import signal as sps
 
 from .eeg import BANDS, Derivation, apply_filters, apply_montage, build_montage, display_label, filter_padding_seconds, is_scalp, normalize_label
 from .formats import Recording
+from .limits import MAX_ANALYSIS_VALUES, TooMuchData
 
 MAX_SPECTRUM_SECONDS = 300.0
 MAP_BANDS = {**BANDS, "total": (0.5, 30.0)}
@@ -19,6 +20,8 @@ def _read(rec: Recording, start_s: float, duration_s: float, pad_s: float) -> tu
     n = int(round(duration_s * fs))
     pad = int(round(pad_s * fs))
     first = max(0, start - pad)
+    if duration_s * rec.values_per_second > MAX_ANALYSIS_VALUES:
+        raise TooMuchData("too much data for this recording's channel count and sampling rate; select a shorter stretch")
     raw, got = rec.read(first, n + (start - first))
     return raw, start - got
 

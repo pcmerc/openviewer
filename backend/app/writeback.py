@@ -12,17 +12,24 @@ import hashlib
 import logging
 import os
 import secrets
+import stat
+from collections import Counter
 from datetime import datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from .layfile import LayComment, read_lay, replace_comment_lines
+from .layfile import MAX_LAY_BYTES, LayComment, read_lay, replace_comment_lines, sanitize_comment_text
 from .locations import Location
 from .locks import study_lock
 from .models import Annotation, Study
+from .safefile import open_at, open_folder
 
 log = logging.getLogger("openviewer.writeback")
+
+
+TMP_PREFIX = ".ov-tmp-"
+MAX_LINE = 5000  # longer than any category, text and channels together
 
 
 def studies_awaiting_writeback(db: Session, location_id: str, pending_before: datetime) -> list[str]:
@@ -72,35 +79,43 @@ def _lay_path(loc: Location, study: Study) -> str:
     return path
 
 
-def _atomic_write(path: str, data: bytes, expected_sha: str) -> None:
-    directory = os.path.dirname(path)
-    tmp = os.path.join(directory, f".ov-tmp-{secrets.token_hex(8)}")
-    mode = os.stat(path).st_mode & 0o777
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+def _atomic_write(path: str, data: bytes, expected_sha: str, root: str) -> None:
+    # Everything happens relative to the open folder, so swapping a folder on the
+    # way for a link can't send the write to another location.
+    directory, name = os.path.split(path)
+    dfd = open_folder(root, directory)
+    try:
+        _replace_file(dfd, name, data, expected_sha)
+        try:
+            os.fsync(dfd)
+        except OSError:
+            pass  # some network filesystems do not support directory fsync
+    finally:
+        os.close(dfd)
+
+
+def _replace_file(dfd: int, name: str, data: bytes, expected_sha: str) -> None:
+    tmp = f"{TMP_PREFIX}{secrets.token_hex(8)}"
+    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    if not stat.S_ISREG(st.st_mode):
+        raise WritebackError("not a regular file")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, st.st_mode & 0o777, dir_fd=dfd)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         # Last-moment check that the producer did not rewrite the file meanwhile.
-        with open(path, "rb") as fh:
+        with os.fdopen(open_at(dfd, name), "rb") as fh:
             if hashlib.sha256(fh.read()).hexdigest() != expected_sha:
                 raise WritebackError("lay file changed during write; retry")
-        os.replace(tmp, path)
+        os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
     except BaseException:
         try:
-            os.unlink(tmp)
+            os.unlink(tmp, dir_fd=dfd)
         except OSError:
             pass
         raise
-    try:
-        dfd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass  # some network filesystems do not support directory fsync
 
 
 def _load_app_annotations(db: Session, study_id: str) -> list[Annotation]:
@@ -133,23 +148,25 @@ def write_annotations(db: Session, loc: Location, study: Study, *, shared: bool 
         anns = _load_app_annotations(db, study.id)
         try:
             live = sorted((a for a in anns if not a.deleted), key=lambda a: (a.onset, a.created_at))
-            lines = {a.id: LayComment(time=a.onset, duration=a.duration, text=display_text(a)).serialize() for a in live}
+            lines = {a.id: LayComment(time=a.onset, duration=a.duration, text=sanitize_comment_text(display_text(a), MAX_LINE)).serialize() for a in live}
             # The line itself is compared, not only the state: a comment changed while another
             # writer was busy can be marked written although the file has its earlier text.
             if shared and all(a.writeback_state == "written" and a.file_line == lines.get(a.id) for a in anns):
                 db.commit()
                 return
             path = _lay_path(loc, study)
-            _, raw = read_lay(path)
+            _, raw = read_lay(path, loc.path)
             sha = hashlib.sha256(raw).hexdigest()
-            remove = {a.file_line for a in anns if a.file_line}
+            remove = Counter(a.file_line for a in anns if a.file_line)
             new_raw = replace_comment_lines(raw, remove, [lines[a.id] for a in live])
+            if len(new_raw) > MAX_LAY_BYTES:  # it could not be read again
+                raise WritebackError("comments section too large")
             if new_raw != raw:
-                _atomic_write(path, new_raw, sha)
+                _atomic_write(path, new_raw, sha, loc.path)
             for a in anns:
                 a.file_line = lines.get(a.id)
                 a.writeback_state = "written"
-            st = os.stat(path)
+            st = os.stat(path, follow_symlinks=False)
             study.primary_mtime_ns = st.st_mtime_ns
             study.primary_sha256 = hashlib.sha256(new_raw).hexdigest()
             db.commit()

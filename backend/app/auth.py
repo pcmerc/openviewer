@@ -39,6 +39,8 @@ from .models import KnownUser, SiteSetting, UserMfa, UserSession
 ROLE_ADMIN, ROLE_DEV, ROLE_USER = "admin", "dev", "user"
 # A trainee is a reader (they also get the user role) who cannot sign a report alone.
 ROLE_TRAINEE = "trainee"
+# The dev role alone sees system status, never patient data, whatever groups come with it.
+STUDY_ROLES = {ROLE_ADMIN, ROLE_USER}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -52,6 +54,11 @@ def aware(dt: datetime) -> datetime:
 
 def sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def same(a: str, b: str) -> bool:
+    """Compare secrets in constant time. Any text is allowed (hmac.compare_digest refuses non-ASCII strings)."""
+    return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
 
 
 def pkce_challenge(verifier: str) -> str:
@@ -106,7 +113,7 @@ def verify_id_token(token: str, settings: Settings, nonce: str) -> dict:
         raise TokenError("invalid id token") from exc
     if claims.get("token_use") != "id":
         raise TokenError("not an id token")
-    if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+    if not same(str(claims.get("nonce", "")), nonce):
         raise TokenError("nonce mismatch")
     return claims
 
@@ -218,7 +225,8 @@ class Principal:
         return self.username or self.email or self.sub
 
     def can_access(self, loc: Location) -> bool:
-        return bool(loc.groups.intersection(self.groups))
+        """Whether they may see this location's studies: one of its groups, and a role that reads studies."""
+        return bool(self.roles.intersection(STUDY_ROLES) and loc.groups.intersection(self.groups))
 
 
 def roles_for(groups: list[str], settings: Settings) -> set[str]:
@@ -376,6 +384,7 @@ def optional_principal(request: Request, db: Session = Depends(get_db)) -> Princ
             roles &= {ROLE_DEV}
             if not roles:
                 raise HTTPException(401, "token does not show a multi-factor sign-in")
+            groups = []
         return Principal(
             sub=claims["sub"], username=username, email=email, groups=groups,
             roles=roles, via_bearer=True, ip=ip, auth_method=method, mfa="idp" if proven else "none",
@@ -410,7 +419,7 @@ def session_principal(request: Request, principal: Principal | None = Depends(op
         raise HTTPException(401, "authentication required")
     if request.method not in SAFE_METHODS and not principal.via_bearer:
         sent = request.headers.get("x-csrf-token", "")
-        if not sent or not hmac.compare_digest(sent, principal.csrf_token):
+        if not sent or not same(sent, principal.csrf_token):
             raise HTTPException(403, "CSRF token missing or invalid")
     if not principal.roles:
         raise HTTPException(403, "no application role assigned")

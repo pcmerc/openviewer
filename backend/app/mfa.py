@@ -106,7 +106,7 @@ def code_at(secret_b32: str, step: int) -> str:
 def verify_totp(secret_b32: str, code: str, last_step: int) -> int | None:
     """The time step the code belongs to, or None. Steps at or before ``last_step`` are replays."""
     code = "".join(code.split())
-    if len(code) != DIGITS or not code.isdigit():
+    if len(code) != DIGITS or not (code.isascii() and code.isdigit()):
         return None
     now = current_step()
     found = None

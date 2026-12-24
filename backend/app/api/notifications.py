@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from .. import audit
 from ..auth import Principal, current_principal
 from ..db import get_db
 from ..models import Annotation, Notification, Study
@@ -66,6 +67,8 @@ def list_notifications(request: Request, p: Principal = Depends(current_principa
                 "location": loc.name if loc else "",
             },
         })
+    if items:  # they name patients
+        audit.record(p.sub, "notification.list", actor_name=p.display, ip=p.ip, coalesce=True)
     return {"items": items, "unread": _unread(db, request, p)}
 
 

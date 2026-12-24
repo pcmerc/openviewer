@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
+import re
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, text, update
@@ -28,12 +30,17 @@ from .locks import SCANNER_LOCK_KEY, study_lock
 from .config import get_settings
 from .models import Annotation, Study, StudyPresence
 from . import catalog, entries, video_convert  # noqa: F401  (catalog keeps the list columns)
+from .safefile import StudyFile
 from .video import MANIFEST_SUFFIX, DirListing, is_video, sync_videos
-from .writeback import WritebackError, studies_awaiting_writeback, write_annotations
+from .writeback import TMP_PREFIX, WritebackError, studies_awaiting_writeback, write_annotations
 
 log = logging.getLogger("openviewer.scanner")
 
 MAX_DEPTH = 8
+MAX_ENTRIES = 1_000_000  # files and folders looked at in one location
+# A temporary file of a comment write that was cut off (it holds a copy of the study's header).
+_LEFTOVER = re.compile(re.escape(TMP_PREFIX) + "[0-9a-f]{16}")
+LEFTOVER_SECONDS = 3600
 # A study whose comments could not be written to its .lay file is retried at
 # most this often, so a lasting problem (such as file permissions) does not
 # flood the log.
@@ -51,13 +58,20 @@ def _walk(loc: Location, media: bool = True) -> tuple[list[str], dict[str, DirLi
     studies: list[str] = []
     dirs: dict[str, DirListing] = {}
     stack = [(loc.path, 0)]
+    looked_at = 0
     while stack:
         d, depth = stack.pop()
         here = dirs[d] = DirListing()
         try:
             with os.scandir(d) as it:
                 for entry in it:
+                    looked_at += 1
+                    if looked_at > MAX_ENTRIES:
+                        log.warning("location %s: more than %d files and folders; the rest are ignored", loc.id, MAX_ENTRIES)
+                        return studies, dirs
                     if entry.name.startswith("."):
+                        if loc.allow_comment_writeback and _LEFTOVER.fullmatch(entry.name):
+                            _remove_leftover(entry)
                         continue
                     try:
                         # Never follow symlinks: they could point outside the location.
@@ -81,29 +95,38 @@ def _walk(loc: Location, media: bool = True) -> tuple[list[str], dict[str, DirLi
     return studies, dirs
 
 
-def _fingerprint(path: str) -> str:
+def _remove_leftover(entry: os.DirEntry) -> None:
+    try:
+        if entry.is_file(follow_symlinks=False) and time.time() - entry.stat(follow_symlinks=False).st_mtime > LEFTOVER_SECONDS:
+            os.unlink(entry.path)
+    except OSError:
+        pass
+
+
+def _fingerprint(f: StudyFile) -> str:
     """Content hash for small header files; size+mtime for large data files."""
-    st = os.stat(path)
-    if st.st_size <= 4 * 1024 * 1024:
-        with open(path, "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
-    return hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()
+    size = f.size()
+    if size <= 4 * 1024 * 1024:
+        return hashlib.sha256(f.read_at(0, size)).hexdigest()
+    return hashlib.sha256(f"{size}:{f.mtime_ns()}".encode()).hexdigest()
 
 
 def _data_size(primary: str, aux: list[str]) -> int:
     d = os.path.dirname(primary)
-    return os.path.getsize(primary) + sum(os.path.getsize(os.path.join(d, a)) for a in aux)
+    return sum(os.stat(p, follow_symlinks=False).st_size for p in (primary, *(os.path.join(d, a) for a in aux)))
 
 
 def sync_file_comments(db: Session, study: Study, comments) -> None:
     """Mirror [Comments] lines not written by this app as read-only annotations."""
     existing = db.scalars(select(Annotation).where(Annotation.study_id == study.id)).all()
-    app_lines = {a.file_line for a in existing if a.origin == "app" and a.file_line}
+    # Counted: a line there more often than this app wrote it is the recorder's own as well.
+    app_lines = Counter(a.file_line for a in existing if a.origin == "app" and a.file_line)
+    in_file = Counter(c.raw for c in comments)
     file_rows = {a.file_line: a for a in existing if a.origin == "file"}
     seen: set[str] = set()
     changed = False
     for c in comments:
-        if c.raw in app_lines or c.raw in seen:
+        if in_file[c.raw] <= app_lines[c.raw] or c.raw in seen:
             continue
         seen.add(c.raw)
         if c.raw not in file_rows:
@@ -129,14 +152,16 @@ def scan_study(db: Session, loc: Location, path: str, study: Study | None) -> St
         db.add(study)
         db.flush()
     with study_lock(db, study.id):
-        st = os.stat(path)
+        st = os.stat(path, follow_symlinks=False)
         try:
-            rec = open_recording(path, loc.contains)
+            rec = open_recording(path, loc.path)
             aux = [os.path.basename(f) for f in rec.files[1:]]
-            data_size = _data_size(path, aux)
+            data_size = sum(f.size() for f in rec.sources)
             n = rec.sample_count()
         except (FormatError, OSError, UnicodeError) as exc:
             study.status = "error"
+            if not math.isfinite((study.sampling_rate or 0) + (study.duration_seconds or 0)):
+                study.sampling_rate, study.duration_seconds = 0.0, 0.0
             study.error = (str(exc) if isinstance(exc, FormatError) else type(exc).__name__)[:200]
             study.archived_at, study.archived_by_name = None, ""
             study.primary_mtime_ns = st.st_mtime_ns
@@ -158,7 +183,7 @@ def scan_study(db: Session, loc: Location, path: str, study: Study | None) -> St
         study.channel_count = len(rec.channels)
         study.duration_seconds = n / rec.sampling_rate
         study.primary_mtime_ns = st.st_mtime_ns
-        study.primary_sha256 = _fingerprint(path)
+        study.primary_sha256 = _fingerprint(rec.sources[0])
         if study.data_size and data_size > study.data_size:
             study.last_growth_at = datetime.now(timezone.utc)
         study.data_size = data_size
@@ -184,7 +209,7 @@ def scan_location(db: Session, loc: Location) -> dict[str, int]:
         study = known.get(rel)
         try:
             was_ok = study is not None and study.status == "ok"
-            st = os.stat(path)
+            st = os.stat(path, follow_symlinks=False)
             unchanged = False
             # (No stage: saved by an older version during an upgrade. Read it again, once.)
             if was_ok and study.stage is not None and study.primary_mtime_ns == st.st_mtime_ns:
@@ -346,7 +371,7 @@ def take_over(db: Session, loc: Location, old_id: str, new_id: str) -> Study:
     # Processing may have rewritten the comments section: comments missing from
     # the new file are written again by the regular write-back retry.
     try:
-        lines = {c.raw for c in read_lay(path)[0].comments}
+        lines = {c.raw for c in read_lay(path, loc.path)[0].comments}
     except (LayError, OSError, UnicodeError):
         return kept
     with study_lock(db, kept.id):
@@ -421,7 +446,12 @@ class Scanner:
         stats = {}
         for loc in self._locations.values():
             with self._sf()() as db:
-                stats[loc.id] = scan_location(db, loc)
+                try:
+                    stats[loc.id] = scan_location(db, loc)
+                except Exception:  # one location's trouble must not keep the others from being scanned
+                    db.rollback()
+                    log.exception("location %s: scan failed", loc.id)
+                    stats[loc.id] = {"errors": 1}
             with self._sf()() as db:
                 try:
                     stats[loc.id].update(retry_writebacks(db, loc, self._writeback_tries, time.monotonic()))

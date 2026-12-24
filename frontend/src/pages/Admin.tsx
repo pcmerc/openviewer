@@ -48,13 +48,14 @@ function Status({ isAdmin }: { isAdmin: boolean }) {
   const [s, setS] = useState<AdminStatus | null>(null);
   const [problems, setProblems] = useState<ProblemList | null>(null);
   const toast = useToast();
-  const load = useCallback(() => {
-    api.adminStatus().then(setS).catch(() => {});
-    api.adminProblems().then(setProblems).catch(() => {});
+  const load = useCallback((background = false) => {
+    api.adminStatus(background).then(setS).catch(() => {});
+    api.adminProblems(false, background).then(setProblems).catch(() => {});
   }, []);
   useEffect(() => {
     load();
-    const iv = setInterval(load, 10000);
+    // In the background: this page left open must not keep the session alive.
+    const iv = setInterval(() => load(true), 10000);
     return () => clearInterval(iv);
   }, [load]);
   if (!s) return null;
@@ -218,11 +219,11 @@ const AUDIT_ACTIONS = [
   "auth.login", "auth.logout",
   "auth.mfa_setup", "auth.mfa_enroll", "auth.mfa_verify", "auth.mfa_failed", "auth.mfa_recovery_codes",
   "study.list", "study.open", "study.view_data", "study.view_trends", "study.analysis", "study.access_denied",
-  "study.review", "study.assign", "study.report", "study.export", "study.snapshot", "study.detect", "study.detection_review",
+  "study.review", "study.assign", "study.report", "study.export", "study.snapshot", "study.detect", "study.detection_review", "study.priors",
   "study.document_upload", "study.document_download", "study.document_delete",
-  "annotation.create", "annotation.update", "annotation.delete", "annotation.sync",
+  "annotation.view", "annotation.create", "annotation.update", "annotation.delete", "annotation.sync",
   "report.view", "report.create", "report.update", "report.submit", "report.recall", "report.return", "report.sign", "report.addendum",
-  "report.discard", "report.pdf", "video.view", "video.convert", "video.align", "search.run",
+  "report.discard", "report.pdf", "video.view", "video.convert", "video.align", "search.run", "notification.list",
   "montage.create", "montage.update", "montage.delete",
   "admin.audit_view", "admin.problems_view", "admin.study_remove", "admin.study_restore", "admin.relink_view", "admin.study_relink", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
   "admin.users_view", "admin.mfa_reset", "admin.mfa_policy", "auth.mfa_disable",

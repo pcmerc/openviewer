@@ -320,6 +320,9 @@ class DailyReport(Base):
     signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     signed_hash: Mapped[str] = mapped_column(String(64), default="")
 
+    # Every update states the revision it read, so two changes at once cannot both be kept.
+    __mapper_args__ = {"version_id_col": rev, "version_id_generator": False}
+
 
 class StudyDocument(Base):
     """A file a reader attached to a study, such as a report from another system.

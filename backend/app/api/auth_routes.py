@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import hmac
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode, urlsplit
@@ -31,6 +31,7 @@ from ..auth import (
     pkce_challenge,
     proves_mfa,
     roles_for,
+    same,
     session_principal,
     session_cookie_name,
     sha256_hex,
@@ -50,7 +51,9 @@ token_http_transport: httpx.BaseTransport | None = None
 
 
 def _safe_return_to(value: str | None) -> str:
-    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value or len(value) > 300:
+    """A path on this site, or "/". Only visible ASCII: browsers drop tabs and line breaks
+    from an address, which would turn "/<tab>/elsewhere" into another site's."""
+    if not value or len(value) > 300 or not re.fullmatch(r"/(?!/)[!-\[\]-~]*", value):
         return "/"
     return value
 
@@ -153,7 +156,7 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "",
     if error or not code or not state or len(code) > 2048 or len(state) > 200:
         return fail("idp_error" if error else "bad_request")
     cookie_state = request.cookies.get(state_cookie_name(s), "")
-    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+    if not cookie_state or not same(cookie_state, state):
         return fail("state_mismatch")
     req = _take_login_request(db, state, "cognito")
     if req is None:
@@ -242,7 +245,7 @@ def jwt_exchange(body: JwtExchange, request: Request, db: Session = Depends(get_
     if not _same_origin(request):
         return fail("bad_origin", 403)
     cookie_state = request.cookies.get(state_cookie_name(s), "")
-    if not cookie_state or not hmac.compare_digest(cookie_state, body.state):
+    if not cookie_state or not same(cookie_state, body.state):
         return fail("state_mismatch")
     req = _take_login_request(db, body.state, "jwt")
     if req is None:
@@ -252,7 +255,7 @@ def jwt_exchange(body: JwtExchange, request: Request, db: Session = Depends(get_
     except TokenError:
         return fail("invalid_token")
     nonce = claims.get("nonce")
-    if (s.jwt_require_nonce or nonce is not None) and not hmac.compare_digest(str(nonce or ""), req.nonce):
+    if (s.jwt_require_nonce or nonce is not None) and not same(str(nonce or ""), req.nonce):
         return fail("nonce_mismatch")
     # Each token may be exchanged once, so one lifted from browser history is useless.
     now = utcnow()
@@ -307,7 +310,7 @@ def dev_login(body: DevLogin, request: Request, db: Session = Depends(get_db)):
 def logout(request: Request, p: Principal | None = Depends(optional_principal), db: Session = Depends(get_db)):
     s = get_settings()
     if p is not None and not p.via_bearer:
-        if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), p.csrf_token):
+        if not same(request.headers.get("x-csrf-token", ""), p.csrf_token):
             raise HTTPException(403, "CSRF token missing or invalid")
         sess = db.get(UserSession, p.session_hash)
         if sess:

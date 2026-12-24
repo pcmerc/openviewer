@@ -19,11 +19,12 @@ def reader_for(path: str) -> Reader | None:
     return _BY_EXT.get(os.path.splitext(path)[1].lower())
 
 
-def open_recording(path: str, contains) -> Recording:
+def open_recording(path: str, root: str | None = None) -> Recording:
+    """``root``: the location's folder. Nothing outside it is opened, also not through a link."""
     r = reader_for(path)
     if r is None:
         raise FormatError("unsupported file type")
-    return r.open(path, contains)
+    return r.open(path, root)
 
 
 __all__ = ["Comment", "FormatError", "Patient", "READERS", "Reader", "Recording", "open_recording", "reader_for"]

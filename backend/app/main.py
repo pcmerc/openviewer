@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,7 +22,7 @@ from .capacity import LimitRequests, at_once
 from .config import get_settings
 from .locations import load_locations
 from .reporting import backfill_search_text
-from . import catalog
+from . import catalog, quietlog
 from .scanner import Scanner
 
 log = logging.getLogger("openviewer")
@@ -78,7 +79,7 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
         try:
             response = await call_next(request)
         except Exception:
-            log.exception("unhandled error on %s %s", request.method, request.url.path)
+            log.exception("unhandled error on %s %s", request.method, quote(request.scope["path"]))
             response = JSONResponse({"detail": "internal error"}, status_code=500)
         h = response.headers
         h["Content-Security-Policy"] = CSP
@@ -87,14 +88,16 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
         h["Referrer-Policy"] = "no-referrer"
         h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         h["Cross-Origin-Opener-Policy"] = "same-origin"
+        h["Cross-Origin-Resource-Policy"] = "same-origin"
         if settings.cookie_secure:
             h["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
-        path = request.url.path
+        # The path as routed: request.url is rebuilt from the Host header, which the sender chooses.
+        path = request.scope["path"]
         if path.startswith(("/api/", "/auth/")):
             h["Cache-Control"] = "no-store"  # PHI must not be cached by browsers or proxies
             h["Pragma"] = "no-cache"
         # Query strings are not logged: they can contain patient search terms.
-        access_log.info("%s %s %d %.0fms", request.method, path, response.status_code, (time.perf_counter() - t0) * 1000)
+        access_log.info("%s %s %d %.0fms", request.method, quote(path), response.status_code, (time.perf_counter() - t0) * 1000)
         return response
 
     @app.exception_handler(RequestValidationError)
@@ -140,5 +143,6 @@ def create_app(start_scanner: bool | None = None) -> FastAPI:
     return app
 
 
+quietlog.install()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 app = create_app()
