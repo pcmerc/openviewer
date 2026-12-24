@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from .. import audit, burden, daily
 from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, current_principal, require_roles
@@ -91,9 +93,17 @@ def _day(study: Study, loc: Location, day: int) -> dict:
 
 
 def _frozen(db: Session, study: Study) -> None:
-    final = db.get(InterpretationReport, study.id)
+    final = db.get(InterpretationReport, study.id, with_for_update=True)
     if final is not None and final.status == "signed":
         raise HTTPException(409, "The final report is signed, so the daily notes can no longer change. Add an addendum to the report instead.")
+
+
+def _commit(db: Session) -> None:
+    try:
+        db.commit()
+    except (StaleDataError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "This day's note changed. Reload to see the latest version.") from None
 
 
 def _find(db: Session, study: Study, day: int) -> DailyReport | None:
@@ -134,7 +144,7 @@ def save_note(
         r.text, r.rev = body.text, r.rev + 1
     r.start_s, r.end_s = d["start"], d["end"]
     r.updated_by_name, r.updated_at = p.display, now
-    db.commit()
+    _commit(db)
     audit.record(p.sub, "daily.update", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"day": day, "rev": r.rev, "length": len(body.text)})
     return _out(db, study, loc, p)
@@ -165,7 +175,7 @@ def sign_note(
     r.status, r.rev = "signed", r.rev + 1
     r.signed_by_sub, r.signed_by_name, r.signed_at = p.sub, p.display, now
     r.signed_hash = daily.signed_hash(study.id, day, r.start_s, r.end_s, r.text, p.sub, now)
-    db.commit()
+    _commit(db)
     audit.record(p.sub, "daily.sign", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"day": day, "rev": r.rev})
     return _out(db, study, loc, p)
 
@@ -188,7 +198,7 @@ def reopen_note(
     r.status, r.rev = "draft", r.rev + 1
     r.signed_by_sub, r.signed_by_name, r.signed_at, r.signed_hash = "", "", None, ""
     r.updated_by_name, r.updated_at = p.display, datetime.now(timezone.utc)
-    db.commit()
+    _commit(db)
     audit.record(p.sub, "daily.reopen", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"day": day, "rev": r.rev, "signed_by": was})
     return _out(db, study, loc, p)

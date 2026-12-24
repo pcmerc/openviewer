@@ -10,35 +10,39 @@ read on their own, in the unit the header gives, and shown under the EEG.
 
 from __future__ import annotations
 
-import os
 import re
 from collections import Counter
-from datetime import datetime
 
 import numpy as np
 
+from ..layfile import MAX_COMMENTS, MAX_RATE, MAX_SECONDS, MIN_RATE
+from ..limits import check_read
+from ..safefile import StudyFile
 from .base import Comment, ExtraSignal, FormatError, Patient, Recording
 
 MAX_SIGNALS = 1024
 MAX_ANNOTATION_RECORDS = 500_000
+MAX_ANNOTATION_BYTES = 256 * 1024 * 1024
+MAX_PHYSICAL = 1e9
 MAX_EXTRA_SIGNALS = 32
 _UNITS = {"uv": 1.0, "µv": 1.0, "μv": 1.0, "mv": 1e3, "v": 1e6, "nv": 1e-3}
 
 
 def _ascii(b: bytes) -> str:
-    return b.decode("ascii", "replace").strip()
+    return b.decode("ascii", "replace").replace("\0", " ").strip()
 
 
 def _num(b: bytes, cast, what: str):
     try:
         return cast(_ascii(b))
-    except ValueError:
+    except (ValueError, OverflowError):
         raise FormatError(f"invalid header field: {what}") from None
 
 
 def _parse_tals(raw: bytes) -> list[tuple[float, float, str]]:
     """Time-stamped annotation lists: +onset[\\x15duration]\\x14text\\x14...\\x00"""
     out = []
+    raw = raw.strip(b"\0")  # most of it is padding
     for tal in raw.split(b"\x00"):
         if not tal or tal[:1] not in (b"+", b"-"):
             continue
@@ -49,6 +53,8 @@ def _parse_tals(raw: bytes) -> list[tuple[float, float, str]]:
             dur = float(head[1]) if len(head) > 1 and head[1] else 0.0
         except ValueError:
             continue
+        if not (abs(onset) <= MAX_SECONDS and abs(dur) <= MAX_SECONDS):
+            continue
         for text in parts[1:]:
             t = text.decode("utf-8", "replace").strip()
             if t:
@@ -57,29 +63,30 @@ def _parse_tals(raw: bytes) -> list[tuple[float, float, str]]:
 
 
 class EdfRecording(Recording):
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, root: str | None = None) -> None:
         super().__init__()
         self.path = path
         self.files = [path]
-        with open(path, "rb") as fh:
-            h = fh.read(256)
-            if len(h) < 256:
-                raise FormatError("file too short")
-            # BDF files are identified by this fixed signature in the version field.
-            self.bdf = h[0] == 0xFF and h[1:8] == b"BIOSEMI"
-            if not self.bdf and h[0:8].strip() != b"0":
-                raise FormatError("not an EDF/BDF file")
-            self.format_id = "bdf" if self.bdf else "edf"
-            self.bps = 3 if self.bdf else 2
-            ns = _num(h[252:256], int, "signal count")
-            if not 0 < ns <= MAX_SIGNALS:
-                raise FormatError("signal count out of range")
-            self.header_bytes = _num(h[184:192], int, "header size")
-            if self.header_bytes != 256 * (ns + 1):
-                raise FormatError("header size mismatch")
-            sh = fh.read(256 * ns)
-            if len(sh) < 256 * ns:
-                raise FormatError("truncated header")
+        self._file = StudyFile(path, root)
+        self.sources = [self._file]
+        h = self._file.read_at(0, 256)
+        if len(h) < 256:
+            raise FormatError("file too short")
+        # BDF files are identified by this fixed signature in the version field.
+        self.bdf = h[0] == 0xFF and h[1:8] == b"BIOSEMI"
+        if not self.bdf and h[0:8].strip() != b"0":
+            raise FormatError("not an EDF/BDF file")
+        self.format_id = "bdf" if self.bdf else "edf"
+        self.bps = 3 if self.bdf else 2
+        ns = _num(h[252:256], int, "signal count")
+        if not 0 < ns <= MAX_SIGNALS:
+            raise FormatError("signal count out of range")
+        self.header_bytes = _num(h[184:192], int, "header size")
+        if self.header_bytes != 256 * (ns + 1):
+            raise FormatError("header size mismatch")
+        sh = self._file.read_at(256, 256 * ns)
+        if len(sh) < 256 * ns:
+            raise FormatError("truncated header")
         self.reserved = _ascii(h[192:236])
         self.n_records_header = _num(h[236:244], int, "record count")
         self.record_duration = _num(h[244:252], float, "record duration")
@@ -115,11 +122,17 @@ class EdfRecording(Recording):
         self.sel = [i for i in data_sigs if spr[i] == rate_n]
         self.n_per_record = rate_n
         self.sampling_rate = rate_n / self.record_duration
+        if not MIN_RATE <= self.sampling_rate <= MAX_RATE:
+            raise FormatError("sampling rate out of range")
+
+        def calibrated(i: int) -> bool:  # false too for a "nan" in the header
+            return dmax[i] > dmin[i] and pmax[i] != pmin[i] and abs(pmin[i]) <= MAX_PHYSICAL and abs(pmax[i]) <= MAX_PHYSICAL
+
         self.sel_offsets = [int(offsets[i]) for i in self.sel]
         self.ann_offsets = [(int(offsets[i]), spr[i]) for i in self.annotation_signals]
         gains, offs = [], []
         for i in self.sel:
-            if dmax[i] <= dmin[i] or pmax[i] == pmin[i]:
+            if not calibrated(i):
                 raise FormatError("invalid signal calibration")
             unit = _UNITS.get(units[i].lower(), 1.0)
             g = (pmax[i] - pmin[i]) / (dmax[i] - dmin[i])
@@ -135,7 +148,7 @@ class EdfRecording(Recording):
         for i in data_sigs:
             if spr[i] == rate_n or len(self.extra) >= MAX_EXTRA_SIGNALS:
                 continue
-            if dmax[i] <= dmin[i] or pmax[i] == pmin[i]:
+            if not calibrated(i) or not MIN_RATE <= spr[i] / self.record_duration <= MAX_RATE:
                 continue
             g = (pmax[i] - pmin[i]) / (dmax[i] - dmin[i])
             self._extra.append((int(offsets[i]), spr[i], g, pmin[i] - dmin[i] * g))
@@ -182,25 +195,30 @@ class EdfRecording(Recording):
             pass
 
     def n_records(self) -> int:
-        by_size = max(0, (os.path.getsize(self.path) - self.header_bytes) // self.record_bytes)
+        by_size = max(0, (self._file.size() - self.header_bytes) // self.record_bytes)
         return by_size if self.n_records_header <= 0 else min(by_size, self.n_records_header)
 
     def _read_annotations(self) -> list[Comment]:
-        n = min(self.n_records(), MAX_ANNOTATION_RECORDS)
+        per_record = sum(count for _, count in self.ann_offsets) * self.bps
+        n = min(self.n_records(), MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_BYTES // per_record)
         out: list[Comment] = []
         seen: Counter = Counter()
-        with open(self.path, "rb") as fh:
-            for r in range(n):
-                base = self.header_bytes + r * self.record_bytes
-                for off, count in self.ann_offsets:
-                    fh.seek(base + off * self.bps)
-                    for onset, dur, text in _parse_tals(fh.read(count * self.bps)):
-                        key = f"{onset:.4f}|{dur:.4f}|{text}"
-                        seen[key] += 1
-                        out.append(Comment(onset, dur, text[:500], f"{key}#{seen[key]}"))
+        for r in range(n):
+            base = self.header_bytes + r * self.record_bytes
+            for off, count in self.ann_offsets:
+                for onset, dur, text in _parse_tals(self._file.read_at(base + off * self.bps, count * self.bps)):
+                    if len(out) >= MAX_COMMENTS:
+                        return out
+                    key = f"{onset:.4f}|{dur:.4f}|{text}"
+                    seen[key] += 1
+                    out.append(Comment(onset, dur, text[:500], f"{key}#{seen[key]}"))
         return out
 
     # ------------------------------------------------------------ data
+
+    @property
+    def values_per_second(self) -> float:
+        return self.record_samples / self.record_duration  # whole records are read, extra signals included
 
     def sample_count(self) -> int:
         return self.n_records() * self.n_per_record
@@ -221,9 +239,8 @@ class EdfRecording(Recording):
 
     def _records(self, r0: int, r1: int) -> np.ndarray:
         """Data records r0..r1 as integers, one row per record (fewer rows if the file ends first)."""
-        with open(self.path, "rb") as fh:
-            fh.seek(self.header_bytes + r0 * self.record_bytes)
-            buf = fh.read((r1 - r0) * self.record_bytes)
+        check_read((r1 - r0) * self.record_samples)
+        buf = self._file.read_at(self.header_bytes + r0 * self.record_bytes, (r1 - r0) * self.record_bytes)
         nrec = len(buf) // self.record_bytes
         if self.bdf:
             b = np.frombuffer(buf[: nrec * self.record_bytes], dtype=np.uint8).reshape(-1, 3).astype(np.int32)
@@ -247,5 +264,5 @@ class EdfRecording(Recording):
         return values[lead: lead + (stop - start)], start
 
 
-def open_edf(path: str, contains) -> EdfRecording:  # noqa: ARG001 - single-file format
-    return EdfRecording(path)
+def open_edf(path: str, root: str | None) -> EdfRecording:
+    return EdfRecording(path, root)

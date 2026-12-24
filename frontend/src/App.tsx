@@ -55,11 +55,13 @@ export default function App() {
   useTheme();
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [expired, setExpired] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const m = await api.me();
       setCsrfToken(m.csrf_token);
+      setSignOutFailed(false);
       setMe(m);
     } catch {
       setMe(null);
@@ -88,13 +90,20 @@ export default function App() {
 
   const logout = useCallback(async () => {
     forgetSearch();
+    setExpired(false);
+    setMe(null); // nothing about patients stays on the screen, whatever the server answers
+    // Only follow same-origin or the configured Cognito logout endpoint returned by our server.
+    const signOut = async () => window.location.assign((await api.logout()).logout_url);
     try {
-      const r = await api.logout();
-      setMe(null);
-      // Only follow same-origin or the configured Cognito logout endpoint returned by our server.
-      window.location.assign(r.logout_url);
+      await signOut();
     } catch {
-      setMe(null);
+      try {
+        // Signed in again in another tab: this one's CSRF token is out of date.
+        setCsrfToken((await api.me()).csrf_token);
+        await signOut();
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) setSignOutFailed(true); // 401: already signed out
+      }
     }
   }, []);
 
@@ -103,7 +112,7 @@ export default function App() {
     <ToastProvider>
       <div className="app">
         {me === null ? (
-          <Login onLoggedIn={refresh} expired={expired} />
+          <Login onLoggedIn={refresh} expired={expired} signOutFailed={signOutFailed} />
         ) : me.mfa.required ? (
           <Mfa me={me} onDone={refresh} onLogout={logout} />
         ) : (

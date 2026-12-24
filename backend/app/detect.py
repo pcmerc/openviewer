@@ -25,6 +25,7 @@ from scipy import signal as sps
 
 from .eeg import Derivation, apply_montage, build_montage, is_eeg
 from .formats import Recording
+from .limits import MAX_DETECTION_VALUES, TooMuchData
 
 VERSION = 1  # bump when the rules change, so old runs can be told apart
 BLOCK_S = 60.0
@@ -73,6 +74,8 @@ def detect(rec: Recording, progress: Callable[[float], None] | None = None) -> l
     total = rec.sample_count()
     if not derivs or fs < 100 or total < EPOCH_S * fs:
         return []
+    if total / fs * rec.values_per_second > MAX_DETECTION_VALUES:
+        raise TooMuchData("this recording is too large to search")
     labels = [d.label for d in derivs]
     sos_spk = sps.butter(4, [1.0, min(40.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos")
     sos_ll = sps.butter(4, [1.0, min(30.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos")

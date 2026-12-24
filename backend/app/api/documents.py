@@ -10,17 +10,21 @@ document id, type and size, never the name.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from collections import Counter
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session, undefer
+from starlette.requests import ClientDisconnect
 
 from .. import audit
 from .. import documents as D
 from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, require_roles
+from ..capacity import give_back, take_again
 from ..config import get_settings
 from ..db import get_db
 from ..models import StudyDocument
@@ -30,6 +34,10 @@ router = APIRouter(prefix="/api")
 
 READERS = (ROLE_USER, ROLE_ADMIN)
 MAX_PER_STUDY = 100
+# An upload is held in memory until it is complete, so one person can't have many under way.
+UPLOADS_PER_PERSON = 3
+UPLOAD_SECONDS = 600
+_uploading: Counter[str] = Counter()  # used on the event loop only
 
 
 def _can_delete(d: StudyDocument, p: Principal) -> bool:
@@ -82,14 +90,34 @@ async def upload_document(study_id: str, request: Request, p: Principal = Depend
                           db: Session = Depends(get_db)):
     # Check access before reading the body, so a refused upload isn't transferred.
     study, _ = await run_in_threadpool(load_study, db, request, p, study_id)
-    data = await _read_body(request, get_settings().max_document_mb * 1024 * 1024)
+    if _uploading[p.sub] >= UPLOADS_PER_PERSON:
+        raise HTTPException(429, "Wait for your other uploads to finish.", headers={"Retry-After": "5"})
+    _uploading[p.sub] += 1
+    try:
+        # The file can take minutes to arrive: hold neither a database connection nor a place meanwhile.
+        await run_in_threadpool(give_back, request, db)
+        async with asyncio.timeout(UPLOAD_SECONDS):
+            data = await _read_body(request, get_settings().max_document_mb * 1024 * 1024)
+        await take_again(request)
+        return await _keep(db, study.id, p, request.headers.get("x-filename", ""), data)
+    except TimeoutError:
+        raise HTTPException(408, "The upload took too long.") from None
+    except ClientDisconnect:
+        raise HTTPException(400, "The upload was not finished.") from None
+    finally:
+        _uploading[p.sub] -= 1
+        if not _uploading[p.sub]:
+            del _uploading[p.sub]
+
+
+async def _keep(db: Session, study_id: str, p: Principal, filename: str, data: bytes) -> dict:
     if not data:
         raise HTTPException(400, "The file is empty.")
-    ctype = D.sniff(data)
+    ctype = await run_in_threadpool(D.sniff, data)
     if ctype is None:
         raise HTTPException(415, f"That file type isn't accepted. Upload a {D.ACCEPTED} file.")
-    name = D.clean_filename(unquote(request.headers.get("x-filename", ""))[:1000], ctype)
-    return await run_in_threadpool(_store, db, study.id, p, name, ctype, data)
+    name = D.clean_filename(unquote(filename)[:1000], ctype)
+    return await run_in_threadpool(_store, db, study_id, p, name, ctype, data)
 
 
 def _store(db: Session, study_id: str, p: Principal, name: str, ctype: str, data: bytes) -> dict:

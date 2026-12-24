@@ -14,15 +14,34 @@ comments section is rewritten.
 
 from __future__ import annotations
 
+import math
 import ntpath
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
+
+from .safefile import StudyFile
 
 # .lay files are commonly written on Windows; latin-1 round-trips every byte.
 ENCODING = "latin-1"
 _SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Includes the C1 controls: some of them (\x85) count as a line break in many programs.
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Only real line ends. str.splitlines() also breaks at \x85, \x1c and others, so text
+# inside a comment could start a new section, such as another [Patient].
+_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+# Limits on what an (untrusted) file may claim or contain.
+MAX_LAY_BYTES = 4 * 1024 * 1024
+MAX_CHANNELS = 1024
+MAX_LABEL = 64
+MAX_SAMPLE_TIMES = 10_000
+MAX_COMMENTS = 20_000
+MAX_COMMENT_TEXT = 2000
+MAX_SECONDS = 10_000_000.0  # 115 days; also the limit for comments made here
+MIN_RATE, MAX_RATE = 0.01, 100_000.0
+MAX_CALIBRATION = 1e6
 
 
 class LayError(ValueError):
@@ -60,7 +79,7 @@ class LayInfo:
 def _split_sections(text: str) -> list[tuple[str | None, list[str]]]:
     """Split into [(section_name_or_None, [lines...]), ...] keeping raw lines."""
     out: list[tuple[str | None, list[str]]] = [(None, [])]
-    for line in text.splitlines(keepends=True):
+    for line in _LINE_RE.findall(text):
         m = _SECTION_RE.match(line.rstrip("\r\n"))
         if m:
             out.append((m.group(1).strip(), [line]))
@@ -92,7 +111,11 @@ def parse_comment_line(line: str) -> LayComment | None:
         d = float(parts[1])
     except ValueError:
         return None
-    return LayComment(time=t, duration=d, field3=parts[2].strip(), field4=parts[3].strip(), text=parts[4], raw=s)
+    if not (abs(t) <= MAX_SECONDS and abs(d) <= MAX_SECONDS):  # also not infinite, and not "nan"
+        return None
+    # The database can't hold NUL characters.
+    return LayComment(time=t, duration=d, field3=parts[2].strip(), field4=parts[3].strip(),
+                      text=parts[4][:MAX_COMMENT_TEXT].replace("\0", " "), raw=s.replace("\0", "\ufffd"))
 
 
 def sanitize_comment_text(text: str, max_len: int) -> str:
@@ -113,7 +136,7 @@ def _num(d: dict[str, str], key: str, cast, default=None):
         return default
     try:
         return cast(v)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise LayError(f"[FileInfo] {key} invalid") from exc
 
 
@@ -129,19 +152,25 @@ def parse_lay_text(text: str) -> LayInfo:
         key = name.lower()
         body = lines[1:]
         if key == "comments":
-            comments.extend(c for c in (parse_comment_line(ln) for ln in body) if c)
+            for ln in body:
+                if len(comments) >= MAX_COMMENTS:
+                    break
+                if (c := parse_comment_line(ln)) is not None:
+                    comments.append(c)
         elif key == "channelmap":
             for k, v in _kv(body).items():
                 try:
-                    channels.append((k, int(v) - 1))
+                    channels.append((k[:MAX_LABEL], int(v) - 1))
                 except ValueError:
                     continue
         elif key == "sampletimes":
             for k, v in _kv(body).items():
                 try:
-                    sample_times.append((int(float(k)), float(v)))
-                except ValueError:
+                    point = (int(float(k)), float(v))
+                except (ValueError, OverflowError):
                     continue
+                if math.isfinite(point[1]) and len(sample_times) < MAX_SAMPLE_TIMES:
+                    sample_times.append(point)
         sections.setdefault(key, {}).update(_kv(body) if key != "comments" else {})
 
     fi = sections.get("fileinfo")
@@ -156,9 +185,9 @@ def parse_lay_text(text: str) -> LayInfo:
 
     rate = _num(fi, "SamplingRate", float)
     count = _num(fi, "WaveformCount", int)
-    if not (0 < rate <= 100_000):
+    if not MIN_RATE <= rate <= MAX_RATE:
         raise LayError("SamplingRate out of range")
-    if not (0 < count <= 1024):
+    if not 0 < count <= MAX_CHANNELS:
         raise LayError("WaveformCount out of range")
     data_type = _num(fi, "DataType", int, 0)
     if data_type != 0:
@@ -171,13 +200,17 @@ def parse_lay_text(text: str) -> LayInfo:
     if not channels:
         channels = [(f"Ch{i + 1}", i) for i in range(count)]
     channels.sort(key=lambda c: c[1])
+    del channels[MAX_CHANNELS:]
+    calibration = _num(fi, "Calibration", float, 1.0)
+    if not abs(calibration) <= MAX_CALIBRATION:
+        raise LayError("Calibration out of range")
 
-    patient = {k: v for k, v in sections.get("patient", {}).items()}
+    patient = {k: v.replace("\0", " ") for k, v in sections.get("patient", {}).items()}
     return LayInfo(
         dat_filename=dat_name,
         sampling_rate=rate,
         waveform_count=count,
-        calibration=_num(fi, "Calibration", float, 1.0),
+        calibration=calibration,
         header_length=max(0, _num(fi, "HeaderLength", int, 0)),
         data_type=data_type,
         channels=channels,
@@ -188,20 +221,41 @@ def parse_lay_text(text: str) -> LayInfo:
     )
 
 
-def read_lay(path: str) -> tuple[LayInfo, bytes]:
-    with open(path, "rb") as fh:
-        raw = fh.read(4 * 1024 * 1024 + 1)
-    if len(raw) > 4 * 1024 * 1024:
+def read_lay_file(f: StudyFile) -> tuple[LayInfo, bytes]:
+    raw = f.read_at(0, MAX_LAY_BYTES + 1)
+    if len(raw) > MAX_LAY_BYTES:
         raise LayError(".lay file too large")
     return parse_lay_text(raw.decode(ENCODING)), raw
+
+
+def read_lay(path: str, root: str | None = None) -> tuple[LayInfo, bytes]:
+    return read_lay_file(StudyFile(path, root))
 
 
 def dat_path_for(lay_path: str, info: LayInfo) -> str:
     return os.path.join(os.path.dirname(lay_path), info.dat_filename)
 
 
-def replace_comment_lines(raw: bytes, remove: set[str], add: list[str]) -> bytes:
-    """Return *raw* with comment lines in *remove* dropped and *add* appended.
+def _without(lines: list[str], remove: Counter[str]) -> list[str]:
+    """*lines* less as many of each as *remove* says, the last ones first.
+
+    The same line can be there twice, once from the recorder and once from a
+    comment made here: only as many as this app wrote are its own to remove.
+    """
+    left = Counter(remove)
+    kept = []
+    for ln in reversed(lines):
+        text = ln.rstrip("\r\n")
+        if left[text] > 0:
+            left[text] -= 1
+        else:
+            kept.append(ln)
+    kept.reverse()
+    return kept
+
+
+def replace_comment_lines(raw: bytes, remove: Counter[str], add: list[str]) -> bytes:
+    """Return *raw* with the comment lines counted in *remove* dropped and *add* appended.
 
     Every other byte of the file is preserved, including line endings. If no
     ``[Comments]`` section exists, one is appended.
@@ -214,11 +268,12 @@ def replace_comment_lines(raw: bytes, remove: set[str], add: list[str]) -> bytes
     for name, lines in parts:
         if name is not None and name.lower() == "comments" and not done:
             header, body = lines[0], lines[1:]
-            kept = [ln for ln in body if ln.rstrip("\r\n") not in remove]
+            kept = _without(body, remove)
             # Separate trailing blank lines so new comments go right after existing ones.
             trailing: list[str] = []
             while kept and not kept[-1].strip():
-                trailing.insert(0, kept.pop())
+                trailing.append(kept.pop())
+            trailing.reverse()
             if kept and not kept[-1].endswith(("\n", "\r")):
                 kept[-1] += newline
             out.append(header)

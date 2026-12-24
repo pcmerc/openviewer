@@ -10,6 +10,7 @@ import numpy as np
 from scipy import signal as sps
 
 from .formats import Recording
+from .limits import HEAVY_VALUES, MAX_TREND_VALUES, TooMuchData, check_read
 
 # ---------------------------------------------------------------- labels / montages
 
@@ -42,8 +43,10 @@ def is_scalp(label: str) -> bool:
 
 def hemisphere(label: str) -> str | None:
     """'left' for odd-numbered electrodes, 'right' for even, None for midline/other."""
+    if not is_eeg(label):  # first: the search below is slow on a long row of digits
+        return None
     m = re.search(r"(\d+)$", normalize_label(label))
-    if not m or not is_eeg(label):
+    if not m:
         return None
     return "left" if int(m.group(1)) % 2 else "right"
 
@@ -416,6 +419,10 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
         return {"times": [], "freqs": [], "spectrogram": {}, "band_power": {}, "aeeg": {}, "duration": duration,
                 "rhythmicity": {"freqs": [], "data": {}}}
     step_s = max(epoch_s, duration / max_columns)
+    per_epoch = epoch_s * info.values_per_second
+    check_read(per_epoch)
+    if per_epoch * duration / step_s > MAX_TREND_VALUES:
+        raise TooMuchData("this recording is too large for trends")
     starts = np.arange(0, duration - epoch_s + 1e-9, step_s)
     groups = _hemisphere_pairs(info)
     aeeg_pairs = {k: v for k, v in (("left", _aeeg_pair(info, "C3", "P3")), ("right", _aeeg_pair(info, "C4", "P4"))) if v}
@@ -436,7 +443,7 @@ def compute_trends(info: Recording, max_columns: int = 1200, epoch_s: float = 4.
     sos_supp = sps.butter(2, [0.5, min(30.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 64 else None
     sos_aeeg = sps.butter(2, [2.0, min(15.0, fs / 2 - 1)], btype="bandpass", fs=fs, output="sos") if fs > 32 else None
     seg = max(1, int(0.5 * fs))
-    for raw in _epoch_blocks(info, starts, epoch_n, nper):  # (epochs, channels, samples)
+    for raw in _epoch_blocks(info, starts, epoch_n, nper, size=max(1, min(32, int(HEAVY_VALUES / per_epoch)))):  # (epochs, channels, samples)
         for name, pairs in groups.items():
             sigs = np.stack([raw[:, p] - (raw[:, m] if m is not None else 0) for p, m in pairs], axis=1)
             f, pxx = sps.welch(sigs, fs=fs, nperseg=nper, axis=-1)

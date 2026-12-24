@@ -3,6 +3,7 @@ import pytest
 
 from app.datfile import read_window, sample_count
 from app.eeg import build_montage, compute_trends, render_window
+from app.safefile import StudyFile
 from app.layfile import LayError, parse_lay_text, read_lay, replace_comment_lines, sanitize_comment_text
 
 LAY = (
@@ -60,16 +61,16 @@ def test_read_window_and_montages(study_root):
     lay = study_root / "icu" / "alpha.lay"
     info, _ = read_lay(str(lay))
     dat = str(study_root / "icu" / "alpha.dat")
-    assert sample_count(dat, info) == 3 * 60 * 256
-    data, first = read_window(dat, info, 100, 256)
+    assert sample_count(StudyFile(dat), info) == 3 * 60 * 256
+    data, first = read_window(StudyFile(dat), info, 100, 256)
     assert data.shape == (20, 256) and first == 100
-    data, first = read_window(dat, info, 10**9, 256)  # past end
+    data, first = read_window(StudyFile(dat), info, 10**9, 256)  # past end
     assert data.shape[1] == 0
     bb = build_montage(info, "double_banana")
     assert bb[0].label == "Fp1-F7" and len(bb) == 19  # 18 pairs + ECG
     from app.formats import open_recording
 
-    rec = open_recording(str(lay), lambda p: True)
+    rec = open_recording(str(lay))
     w = render_window(rec, 10, 10, "double_banana", 1.0, 70.0, 60, 1000)
     assert w.decimated and w.data.shape == (19, 1000) and w.n_samples == 2560
     assert np.isfinite(w.data).all()
@@ -78,7 +79,7 @@ def test_read_window_and_montages(study_root):
 def test_trends(study_root):
     from app.formats import open_recording
 
-    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True), max_columns=50)
+    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay")), max_columns=50)
     assert set(t["spectrogram"]) == {"left", "right"}
     assert len(t["times"]) == len(t["spectrogram"]["left"]) > 0
     assert set(t["aeeg"]) == {"left", "right"}
@@ -93,7 +94,7 @@ def test_trends(study_root):
 def test_ratio_trends(study_root):
     from app.formats import open_recording
 
-    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True), max_columns=50)
+    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay")), max_columns=50)
     adr = np.array(t["ratios"]["adr"]["left"])
     times = np.array(t["times"])
     # Left-sided 3 Hz discharge lowers the left alpha/delta ratio during the seizure.
@@ -109,7 +110,7 @@ def test_edf_bdf_reader(tmp_path, fmt):
 
     subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "..", "tools", "make_sample_study.py"),
                     str(tmp_path), "--name", "zeta", "--minutes", "1", "--format", fmt], check=True)
-    rec = open_recording(str(tmp_path / f"zeta.{fmt}"), lambda p: True)
+    rec = open_recording(str(tmp_path / f"zeta.{fmt}"))
     assert rec.format_id == fmt and rec.sampling_rate == 256
     assert len(rec.channels) == 20 and rec.channels[0][0] == "EEG Fp1"
     assert rec.sample_count() == 60 * 256
@@ -132,10 +133,10 @@ def test_edf_rejects_garbage(tmp_path):
     p = tmp_path / "bad.edf"
     p.write_bytes(b"0       " + b"x" * 248)
     with pytest.raises(FormatError):
-        open_recording(str(p), lambda p: True)
+        open_recording(str(p))
     p.write_bytes(b"nonsense")
     with pytest.raises(FormatError):
-        open_recording(str(p), lambda p: True)
+        open_recording(str(p))
 
 
 def _edf_header(ns: int, spr: int) -> bytes:
@@ -155,11 +156,11 @@ def test_edf_huge_record_rejected(tmp_path):
 
     ok = tmp_path / "ok.edf"
     ok.write_bytes(_edf_header(2, 1000) + b"\0" * 4000)
-    assert open_recording(str(ok), lambda p: True).sampling_rate == 1000
+    assert open_recording(str(ok)).sampling_rate == 1000
     huge = tmp_path / "huge.edf"  # 40 x 999999 int16 samples = ~80 MB per record
     huge.write_bytes(_edf_header(40, 999_999))
     with pytest.raises(FormatError, match="too large"):
-        open_recording(str(huge), lambda p: True)
+        open_recording(str(huge))
 
 
 REDUCED_LAY = (
@@ -177,7 +178,7 @@ def test_reduced_electrode_set(tmp_path):
     (tmp_path / "r.lay").write_bytes(REDUCED_LAY.encode())
     rng = np.random.default_rng(0)
     (rng.normal(0, 2000, (256 * 60, 4))).astype("<i2").tofile(tmp_path / "r.dat")
-    rec = open_recording(str(tmp_path / "r.lay"), lambda p: True)
+    rec = open_recording(str(tmp_path / "r.lay"))
     assert available_montages(rec) == ["reduced", "referential", "average"]
     assert [d.label for d in build_montage(rec, "reduced")] == [
         "F7", "TP9", "F7-TP9", "F8", "TP10", "F8-TP10", "F7-F8", "TP9-TP10", "F7-TP10", "F8-TP9",
@@ -191,7 +192,7 @@ def test_full_1020_montages_unchanged(study_root):
     from app.eeg import available_montages
     from app.formats import open_recording
 
-    rec = open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True)
+    rec = open_recording(str(study_root / "icu" / "alpha.lay"))
     assert available_montages(rec) == ["referential", "average", "double_banana", "transverse"]
 
 
@@ -208,7 +209,7 @@ def test_rhythmicity_and_asymmetry_trends(study_root):
     assert f[r.argmax()] == 6.0 and r.max() > 12 and np.median(r) < 1
     assert rhythmicity(f, np.stack([bg, bg])).max() < 0.5
 
-    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay"), lambda p: True), max_columns=50)
+    t = compute_trends(open_recording(str(study_root / "icu" / "alpha.lay")), max_columns=50)
     times = np.array(t["times"])
     sz = (times > 135) & (times < 160)
     rf = np.array(t["rhythmicity"]["freqs"])

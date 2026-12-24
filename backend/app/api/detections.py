@@ -25,6 +25,7 @@ from ..auth import ROLE_ADMIN, ROLE_USER, Principal, aware, current_principal, r
 from ..db import get_db
 from ..detect import VERSION, Candidate, detect
 from ..formats import open_recording
+from ..layfile import sanitize_comment_text
 from ..models import Annotation, Detection, DetectionRun
 from .montages import current_categories
 from .studies import _bump_rev, _open_files, _writeback, annotation_out, load_study
@@ -33,6 +34,10 @@ log = logging.getLogger("openviewer.detect")
 router = APIRouter(prefix="/api")
 
 _slots = threading.BoundedSemaphore(2)  # CPU-bound: keep room for everyone else
+# This process's searches, running or waiting for a slot: study -> who asked.
+_mine: dict[str, str] = {}
+_mine_lock = threading.Lock()
+MAX_QUEUED, MAX_QUEUED_PER_PERSON = 40, 10
 STALE_AFTER = timedelta(minutes=30)  # a run that has said nothing for this long died with its process
 
 
@@ -84,19 +89,41 @@ def start_detection(
     now = datetime.now(timezone.utc)
     if run is not None and run.status == "running" and now - aware(run.started_at) < STALE_AFTER:
         raise HTTPException(409, "a search is already running for this study")
+    with _mine_lock:
+        if study.id in _mine:  # still waiting its turn, however long ago it was asked for
+            raise HTTPException(409, "a search is already running for this study")
+        if len(_mine) >= MAX_QUEUED or sum(1 for who in _mine.values() if who == p.sub) >= MAX_QUEUED_PER_PERSON:
+            raise HTTPException(429, "Too many searches are waiting. Try again when some have finished.")
+        _mine[study.id] = p.sub
+    try:
+        return _start(db, study.id, run, p, os.path.join(loc.path, study.rel_path), loc.path, now)
+    except BaseException:
+        with _mine_lock:
+            _mine.pop(study.id, None)
+        raise
+
+
+def _start(db: Session, study_id: str, run: DetectionRun | None, p: Principal, path: str, root: str, now: datetime) -> dict:
     if run is None:
-        run = DetectionRun(study_id=study.id)
+        run = DetectionRun(study_id=study_id)
         db.add(run)
     run.status, run.progress, run.version, run.error = "running", 0.0, VERSION, ""
     run.started_by_name, run.started_at, run.finished_at = p.display, now, None
     db.commit()
-    audit.record(p.sub, "study.detect", actor_name=p.display, study_id=study.id, ip=p.ip)
-    path = os.path.join(loc.path, study.rel_path)
-    threading.Thread(target=_run, args=(study.id, path, loc.contains), name="detect", daemon=True).start()
+    audit.record(p.sub, "study.detect", actor_name=p.display, study_id=study_id, ip=p.ip)
+    threading.Thread(target=_run_and_forget, args=(study_id, path, root), name="detect", daemon=True).start()
     return run_out(run)
 
 
-def _run(study_id: str, path: str, contains) -> None:
+def _run_and_forget(study_id: str, path: str, root: str) -> None:
+    try:
+        _run(study_id, path, root)
+    finally:
+        with _mine_lock:
+            _mine.pop(study_id, None)
+
+
+def _run(study_id: str, path: str, root: str) -> None:
     factory = dbmod.session_factory()
     with _slots:
         last = [0.0]
@@ -112,11 +139,11 @@ def _run(study_id: str, path: str, contains) -> None:
                     db.commit()
 
         try:
-            rec = open_recording(path, contains)
+            rec = open_recording(path, root)
             found = detect(rec, progress)
             seconds = rec.sample_count() / rec.sampling_rate
         except Exception:  # noqa: BLE001 - report, never crash the worker
-            log.exception("candidate search failed")  # the path is not logged (PHI)
+            log.exception("study %s: candidate search failed", study_id)
             with factory() as db:
                 r = db.get(DetectionRun, study_id)
                 if r is not None:
@@ -171,7 +198,10 @@ def review_detection(
     d = db.get(Detection, detection_id) if len(detection_id) <= 36 else None
     if d is None:
         raise HTTPException(404, "candidate not found")
-    study, loc = load_study(db, request, p, d.study_id)
+    try:
+        study, loc = load_study(db, request, p, d.study_id)
+    except HTTPException:  # the same answer as for one that doesn't exist
+        raise HTTPException(404, "candidate not found") from None
     if d.status == "confirmed":
         raise HTTPException(409, "already confirmed; edit or delete its comment instead")
     before = d.status
@@ -180,10 +210,10 @@ def review_detection(
     if body.status == "confirmed":
         category = _category_for(db, d.kind)
         what = "" if category else ("Spike, " if d.kind == "spike" else "Possible seizure, ")
-        chans = ", ".join(d.channels[:6]) + ("…" if len(d.channels) > 6 else "")
+        chans = ", ".join(d.channels[:6]) + ("..." if len(d.channels) > 6 else "")
         a = Annotation(
             study_id=d.study_id, origin="app", onset=round(d.onset, 3), duration=round(d.duration, 3),
-            category=category, text=f"{what}automated candidate confirmed{f': {chans}' if chans else ''}",
+            category=category, text=sanitize_comment_text(f"{what}automated candidate confirmed{f': {chans}' if chans else ''}", 500),
             created_by=p.sub, author_name=p.display, updated_by=p.sub,
         )
         db.add(a)

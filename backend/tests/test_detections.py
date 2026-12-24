@@ -100,7 +100,7 @@ def test_run_review_and_rerun(client):
     # Permissions: dev cannot run or review; other locations cannot see.
     csrf_d = dev_login(client, "dev", ["ov-dev", "eeg-icu"])
     assert client.post(f"{url}/run", headers={"X-CSRF-Token": csrf_d}).status_code == 403
-    assert client.get(url).status_code == 200
+    assert client.get(url).status_code == 404
     csrf_e = dev_login(client, "eve", ["ov-user", "eeg-emu"])
     assert client.get(url).status_code == 404
     assert client.put(f"/api/detections/{sz[0]['id']}", json={"status": "dismissed"}, headers={"X-CSRF-Token": csrf_e}).status_code == 404

@@ -216,15 +216,14 @@ def test_convert_watch_and_align(client, cache):
     ev = [e for e in client.get("/api/admin/audit?limit=200", headers=admin).json()["items"] if e["action"] == "video.convert"]
     assert sorted(e["detail"]["files"] for e in ev) == [2, 3, 5] and "alpha" not in json.dumps(ev)
 
-    # Trainees read studies, so they can ask; a read-only role and another location's reader cannot.
+    # Trainees read studies, so they can ask; the diagnostics role and another location's reader cannot.
     ht = {"X-CSRF-Token": dev_login(client, "tina", ["ov-trainee", "eeg-icu"])}
     assert client.get(url).json()["can_convert"] is True
     assert client.post(f"{url}/convert", headers=ht).status_code == 200
     assert C.wait_idle(60)
     hd = {"X-CSRF-Token": dev_login(client, "dana", ["ov-dev", "eeg-icu"])}
-    assert client.get(url).json()["can_convert"] is False
+    assert client.get(url).status_code == 404 and client.get(s).status_code == 404
     assert client.post(f"{url}/convert", headers=hd).status_code == 403
-    assert client.get(s, headers={"Range": "bytes=0-9"}).status_code == 206  # but can watch
     hb = {"X-CSRF-Token": dev_login(client, "bob", ["ov-user", "eeg-emu"])}
     assert client.post(f"{url}/convert", headers=hb).status_code == 404 and client.get(s).status_code == 404
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -23,11 +24,12 @@ import numpy as np
 
 from .eeg import display_label, is_eeg
 from .formats import Recording
+from .limits import MAX_ANALYSIS_VALUES
 
 CHUNK_SECONDS = 60.0
 _MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 _DATE_FORMATS = ("%m/%d/%Y", "%Y-%m-%d", "%d.%m.%y", "%d.%m.%Y", "%m/%d/%y", "%Y%m%d")
-_TAL_UNSAFE = re.compile(r"[\x00-\x1f\x7f]")
+_TAL_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class ExportError(ValueError):
@@ -103,6 +105,30 @@ def _edf_date(d: datetime) -> str:
     return f"{d.day:02d}-{_MONTHS[d.month - 1]}-{d.year}"
 
 
+def _spread(tals: list[list[bytes]]) -> list[list[bytes]]:
+    """The same annotations with none of the data records much fuller than the others.
+
+    Every record is as large as the fullest, so many comments at one moment
+    would make the whole file huge. Each annotation carries its own time and
+    may be stored in any record.
+    """
+    room = max(4096, 2 * sum(len(t) for items in tals for t in items) // max(1, len(tals)) + 1024)
+    out: list[list[bytes]] = [[] for _ in tals]
+    free = [room] * len(tals)
+    late: deque[bytes] = deque()
+    for r, items in enumerate(tals):
+        late.extend(items)
+        while late and len(late[0]) <= free[r]:
+            free[r] -= len(late[0])
+            out[r].append(late.popleft())
+    for r in reversed(range(len(tals))):
+        while late and len(late[0]) <= free[r]:
+            free[r] -= len(late[0])
+            out[r].append(late.popleft())
+    out[-1].extend(late)
+    return out
+
+
 def export_edf(
     rec: Recording,
     start_s: float,
@@ -120,8 +146,10 @@ def export_edf(
     if first < 0 or n <= 0:
         raise ExportError("the segment is outside the recording")
     n_records = math.ceil(n / spr)
-    chunk = max(spr, int(CHUNK_SECONDS / rec_s) * spr)
     chans = rec.channels
+    # A minute at a time, or less for a recording with very many values per second.
+    chunk_s = min(CHUNK_SECONDS, MAX_ANALYSIS_VALUES / rec.values_per_second)
+    chunk = max(1, int(chunk_s / rec_s)) * spr
 
     # Pass 1: each channel's range, for the physical minimum and maximum.
     lo = np.full(len(chans), np.inf)
@@ -139,7 +167,7 @@ def export_edf(
 
     # Annotations: one TAL list per data record, the first entry keeping time.
     end_s = n / fs
-    tals: list[list[str]] = [[] for _ in range(n_records)]
+    tals: list[list[bytes]] = [[] for _ in range(n_records)]
     for c in comments:
         onset = c.onset - start_s
         dur = c.duration
@@ -154,10 +182,8 @@ def export_edf(
         if not text:
             continue
         head = _tal_time(onset) + (f"\x15{dur:.4f}".rstrip("0").rstrip(".") if dur > 0 else "")
-        tals[min(n_records - 1, int(onset // rec_s))].append(f"{head}\x14{text}\x14\x00")
-    tal_bytes = [
-        (f"{_tal_time(r * rec_s)}\x14\x14\x00" + "".join(items)).encode("utf-8") for r, items in enumerate(tals)
-    ]
+        tals[min(n_records - 1, int(onset // rec_s))].append(f"{head}\x14{text}\x14\x00".encode())
+    tal_bytes = [f"{_tal_time(r * rec_s)}\x14\x14\x00".encode() + b"".join(items) for r, items in enumerate(_spread(tals))]
     ann_samples = max(1, math.ceil(max(len(b) for b in tal_bytes) / 2))
 
     # Header.

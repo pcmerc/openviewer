@@ -144,7 +144,8 @@ configured.
    used); if set, provide it from Secrets Manager.
 4. Set the `OV_COGNITO_*` variables (see `deploy/env.example`) and map groups
    to roles with `OV_ADMIN_GROUPS`, `OV_USER_GROUPS`, `OV_TRAINEE_GROUPS` and
-   `OV_DEV_GROUPS`.
+   `OV_DEV_GROUPS`. The dev role sees the system status only: on its own it
+   opens no studies, whatever locations its groups are listed for.
 
 The browser never sees tokens: the server exchanges the code, verifies the ID
 token (signature via the pool's JWKS, issuer, audience, expiry, `token_use`,
@@ -258,12 +259,15 @@ your locations returns 404, and the attempt is audited.
 
 ### Watched folders
 
-Each location is one folder, scanned recursively (up to 8 levels; hidden
-files and symlinks are skipped) every `OV_SCAN_INTERVAL_SECONDS`. Paths are
+Each location is one folder, scanned recursively (up to 8 levels and a
+million entries; hidden files and symlinks are skipped, and no part of a
+study's path may be a link when it is opened) every `OV_SCAN_INTERVAL_SECONDS`. Paths are
 exact (no wildcards), and `locations.yaml` is read at startup, so adding a
 location means a restart. For a share laid out per client, with recordings
 in an in-progress folder that are moved to a completed folder after
-processing, use one location per client:
+processing, use one location per client. Don't put one location inside
+another: its studies would be listed in both, for the readers of either (a
+warning is logged at startup):
 
 ```yaml
 locations:
@@ -273,6 +277,13 @@ locations:
     groups: [eeg-client1]
     allow_comment_writeback: true
 ```
+
+Study files are treated as untrusted. One whose header claims impossible or
+extreme values (a sampling rate over 100 kHz, more than 1,024 channels, a
+`.lay` over 4 MB) is listed under **Studies needing attention**; only the
+first 20,000 comments of a file are read, and a step that would need too much
+memory for one recording is refused. A study can have 5,000 comments made
+here and a report 100 addenda.
 
 #### Moved and missing studies
 
@@ -443,8 +454,9 @@ a person out of the trainee group takes effect the next time they sign in.
 
 ## HIPAA-relevant controls
 
-* Audit log of sign-ins, study opens, data/trend access (coalesced to one
-  row per user and study every 5 min), report views, EDF exports (range and
+* Audit log of sign-ins, study opens, data/trend access, comment views,
+  lists of a patient's earlier studies and of notifications (repeated reads are
+  coalesced to one row per user, address and study every 5 min), report views, EDF exports (range and
   whether they were anonymized), snapshots, assignments, priority and due
   time changes, spectrum and map
   views, candidate searches and reviews, interpretation report views
@@ -476,7 +488,9 @@ a person out of the trainee group takes effect the next time they sign in.
   birth date and recording date are replaced as EDF+ prescribes. Comment
   text is exported as written. Download file names carry only a study id.
 * No PHI in application logs: query strings and file paths are never logged,
-  and errors carry no file content. A request that fails validation is
+  and errors are logged with their type and place in the code, not their
+  message. The study list sends what was searched for in the request body, so
+  that it doesn't reach a load balancer's access log either. A request that fails validation is
   answered with what was wrong, never with what was sent.
 * `Cache-Control: no-store` on all API responses, a strict CSP
   (`script-src 'self'`, no inline scripts), `frame-ancestors 'none'` and HSTS.
@@ -715,7 +729,7 @@ order, depend on getting sample files to validate against:
 
 ## Known gaps / next steps
 
-* Artifact reduction is not implemented. The spike and seizure candidate
+* The spike and seizure candidate
   search is a simple screening aid, not a validated detector, and the
   rhythmicity spectrogram and seizure burden are aids for the reader, not
   detectors.

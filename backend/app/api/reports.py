@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -44,6 +44,7 @@ READERS = (ROLE_USER, ROLE_ADMIN)
 
 
 MAX_NOTE_CHARS = 1000
+MAX_ADDENDA = 100
 MAX_ATTESTATION_CHARS = 600
 
 
@@ -125,8 +126,10 @@ def save_interpretation(
             db.rollback()
             raise HTTPException(409, "Someone else started this report. Reload to see it.") from None
         changed = [k for k in SECTION_KEYS if body.sections.get(k)] + (["structured"] if body.structured else [])
+        # Only a name from the list: anything else is free text, which must not enter the audit log.
+        known = template if template in {t.name for t in current_templates(db)} else ("other" if template else None)
         audit.record(p.sub, "report.create", actor_name=p.display, study_id=study.id, ip=p.ip,
-                     detail={"template": template or None, "sections": changed})
+                     detail={"template": known, "sections": changed})
         return _out(db, study, p)
 
     if r.status == "submitted" and ROLE_TRAINEE in p.roles:
@@ -440,6 +443,8 @@ def add_addendum(
     r = db.get(InterpretationReport, study.id)
     if r is None or r.status != "signed":
         raise HTTPException(409, "Addenda can only be added to a signed report.")
+    if (db.scalar(select(func.count()).where(ReportAddendum.study_id == study.id)) or 0) >= MAX_ADDENDA:
+        raise HTTPException(409, f"A report can have at most {MAX_ADDENDA} addenda.")
     a = ReportAddendum(study_id=study.id, text=body.text, author_sub=p.sub, author_name=p.display)
     db.add(a)
     db.commit()

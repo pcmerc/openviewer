@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import struct
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -41,6 +42,7 @@ from .formats import FormatError, open_recording
 from .formats.base import parse_date
 from .locations import Location
 from .models import Study, StudyVideo
+from .safefile import open_regular
 
 log = logging.getLogger("openviewer.video")
 
@@ -143,9 +145,9 @@ def _video_codec(fh, a: int, b: int) -> str:
     return "".join(chr(c) for c in fourcc if 48 <= c < 123).lower()[:8] or "?"
 
 
-def probe_mp4(path: str) -> Probe:
+def probe_mp4(path: str, root: str | None = None) -> Probe:
     out = Probe()
-    with open(path, "rb") as fh:
+    with os.fdopen(open_regular(path, root), "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
         top = list(_boxes(fh, 0, size))
         if not top or top[0][0] not in (b"ftyp", b"styp"):
@@ -221,9 +223,9 @@ def _ebml(buf: bytes, start: int, end: int):
         pos = b
 
 
-def probe_webm(path: str) -> Probe:
+def probe_webm(path: str, root: str | None = None) -> Probe:
     out = Probe()
-    with open(path, "rb") as fh:
+    with os.fdopen(open_regular(path, root), "rb") as fh:
         buf = fh.read(_WEBM_HEAD)
     if buf[:4] != b"\x1a\x45\xdf\xa3":
         return out
@@ -266,10 +268,10 @@ def probe_webm(path: str) -> Probe:
     return out
 
 
-def probe(path: str) -> Probe:
-    """What the file's own header says. Never raises for a bad file."""
+def probe(path: str, root: str | None = None) -> Probe:
+    """What the file's own header says. Never raises for a bad file, or one outside ``root``."""
     try:
-        return probe_webm(path) if path.lower().endswith(".webm") else probe_mp4(path)
+        return probe_webm(path, root) if path.lower().endswith(".webm") else probe_mp4(path, root)
     except (OSError, struct.error, ValueError, OverflowError):
         return Probe()
 
@@ -311,16 +313,17 @@ def _clean_label(v) -> str:
     return re.sub(r"[^\w .#()+-]", "", str(v or ""))[:40].strip()
 
 
-def read_manifest(path: str, tz: ZoneInfo | None) -> dict[str, ManifestEntry]:
+def read_manifest(path: str, tz: ZoneInfo | None, root: str | None = None) -> dict[str, ManifestEntry]:
     """Entries of a ``<study>.video.json`` index, by file path relative to the study's folder.
 
     Anything malformed is skipped rather than trusted.
     """
     try:
-        if os.path.getsize(path) > MANIFEST_MAX_BYTES:
+        with os.fdopen(open_regular(path, root), "rb") as fh:
+            raw = fh.read(MANIFEST_MAX_BYTES + 1)
+        if len(raw) > MANIFEST_MAX_BYTES:
             return {}
-        with open(path, "rb") as fh:
-            data = json.loads(fh.read(MANIFEST_MAX_BYTES).decode("utf-8-sig"))
+        data = json.loads(raw.decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return {}
     items = data.get("videos") if isinstance(data, dict) else data
@@ -342,7 +345,10 @@ def read_manifest(path: str, tz: ZoneInfo | None) -> dict[str, ManifestEntry]:
             except ValueError:
                 dt = None
             if dt is not None and dt.tzinfo is not None:
-                dt = dt.astimezone(tz).replace(tzinfo=None)
+                try:
+                    dt = dt.astimezone(tz).replace(tzinfo=None)
+                except (OverflowError, ValueError):  # at the very ends of the calendar
+                    dt = None
             e.start = dt
         if isinstance(offset, (int, float)) and not isinstance(offset, bool) and abs(offset) < 60 * 86400:
             e.offset = float(offset)
@@ -377,6 +383,7 @@ class Timeline:
             m = re.match(r"^(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?", test_time or "")
             if m:
                 self.points.append((0.0, int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3] or 0)))
+        self._clocks = [c for _, c in self.points]  # never falls, so it can be searched
 
     def elapsed(self, when: datetime) -> float | None:
         if not self.points:
@@ -395,11 +402,10 @@ class Timeline:
     def at_clock(self, w: float) -> float:
         """Seconds from the start of the recording at a clock time (seconds since midnight of the test date)."""
         e0, c0 = self.points[0]
-        seg = [p for p in self.points if p[1] <= w]
-        if not seg:
+        i = bisect_right(self._clocks, w) - 1
+        if i < 0:
             return e0 + (w - c0)
-        i = len(seg) - 1
-        out = seg[i][0] + (w - seg[i][1])
+        out = self.points[i][0] + (w - self.points[i][1])
         if i + 1 < len(self.points):
             out = min(out, self.points[i + 1][0])  # inside a pause
         return out
@@ -463,7 +469,7 @@ def sync_videos(db: Session, loc: Location, study: Study, study_path: str, dirs:
     tz = zone(tz_name)
     entries: dict[str, ManifestEntry] = {}
     if manifest is not None:
-        entries = read_manifest(os.path.join(d, manifest[0]), tz)
+        entries = read_manifest(os.path.join(d, manifest[0]), tz, loc.path)
         for rel in entries:  # an index may name files outside the naming rules
             if rel not in files and is_video(rel) and (st := _lookup(d, rel, dirs)) is not None:
                 files[rel] = st
@@ -478,7 +484,7 @@ def sync_videos(db: Session, loc: Location, study: Study, study_path: str, dirs:
 
     timeline = None
     try:
-        rec = open_recording(study_path, loc.contains)
+        rec = open_recording(study_path, loc.path)
         timeline = Timeline(rec.test_date, rec.test_time, rec.sample_times, rec.sampling_rate, study.duration_seconds or 0)
     except (FormatError, OSError, UnicodeError):
         pass
@@ -503,7 +509,7 @@ def sync_videos(db: Session, loc: Location, study: Study, study_path: str, dirs:
             row.status, row.size, row.mtime_ns = "unsupported", size, mtime
         elif row.size != size or row.mtime_ns != mtime or row.status in (None, "", "unsupported"):
             path = os.path.join(d, *name.split("/"))
-            p = probe(path) if loc.contains(path) and not os.path.islink(path) else Probe()
+            p = probe(path, loc.path)
             row.status, row.duration, row.codec, row.meta_created = p.status, p.duration, p.codec, p.created
             row.size, row.mtime_ns = size, mtime
         entry = entries.get(name)
@@ -536,7 +542,7 @@ def start_from_metadata(loc: Location, study: Study, created: datetime, tz_name:
     """Where a file recorded at ``created`` (UTC) starts, in seconds from the start of the recording."""
     path = os.path.join(loc.path, study.rel_path)
     try:
-        rec = open_recording(path, loc.contains)
+        rec = open_recording(path, loc.path)
         timeline = Timeline(rec.test_date, rec.test_time, rec.sample_times, rec.sampling_rate, study.duration_seconds or 0)
         created = created if created.tzinfo else created.replace(tzinfo=timezone.utc)
         return timeline.elapsed(created.astimezone(zone(tz_name)).replace(tzinfo=None))

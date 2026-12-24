@@ -22,6 +22,7 @@ TYPES = {
     "image/jpeg": (".jpg", ".jpeg"),
     "text/plain": (".txt",),
 }
+MAX_ZIP_ENTRIES = 5000
 ACCEPTED = "PDF, Word (.docx), PNG, JPEG or plain text"
 
 
@@ -34,6 +35,8 @@ def sniff(data: bytes) -> str | None:
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if data.startswith(b"PK\x03\x04"):
+        if data.count(b"PK\x01\x02") > MAX_ZIP_ENTRIES:  # directory entries; a document has a few dozen
+            return None
         try:  # only reads the directory: nothing is extracted
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 names = set(z.namelist())

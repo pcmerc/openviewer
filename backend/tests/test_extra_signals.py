@@ -26,7 +26,7 @@ def _make(outdir, name: str, fmt: str = "edf", extras: bool = True) -> str:
 def test_reader_keeps_signals_at_other_rates(tmp_path, fmt):
     from app.formats import open_recording
 
-    rec = open_recording(_make(tmp_path, "multi", fmt), lambda p: True)
+    rec = open_recording(_make(tmp_path, "multi", fmt))
     # The EEG is unchanged by the two signals written after it.
     assert rec.sampling_rate == 256 and len(rec.channels) == 20 and rec.sample_count() == 60 * 256
     assert [(e.label, e.unit, e.rate) for e in rec.extra] == [("SpO2", "%", 1.0), ("Resp chest", "au", 32.0)]
@@ -47,7 +47,7 @@ def test_reader_keeps_signals_at_other_rates(tmp_path, fmt):
     assert first == 58 and tail.shape == (2,)
     assert rec.read_extra(0, 500, 10)[0].shape == (0,)
 
-    plain = open_recording(_make(tmp_path, "plain", fmt, extras=False), lambda p: True)
+    plain = open_recording(_make(tmp_path, "plain", fmt, extras=False))
     assert plain.extra == []
 
 

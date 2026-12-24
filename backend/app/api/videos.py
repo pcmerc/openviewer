@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import os
 import re
-import stat
+import threading
+import weakref
+from collections import Counter
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -31,6 +33,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..locations import Location
 from ..models import Study, StudyVideo
+from ..safefile import open_regular
 from ..video import content_type, effective_start, probe, start_from_metadata, zone
 from .studies import load_study
 
@@ -39,7 +42,7 @@ router = APIRouter(prefix="/api")
 READERS = (ROLE_USER, ROLE_ADMIN)
 CONVERTERS = (ROLE_USER, ROLE_ADMIN, ROLE_TRAINEE)  # everyone who reads studies
 CHUNK = 256 * 1024
-_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_RANGE = re.compile(r"^bytes=(\d{0,19})-(\d{0,19})$")
 
 
 def _rows(db: Session, study_id: str) -> list[StudyVideo]:
@@ -119,23 +122,32 @@ def _open(study: Study, loc: Location, v: StudyVideo):
 
     The original must be a regular file inside the location.
     """
+    root = None
     if v.status == "unsupported":
         key = _key(study, loc, v)
         path = video_convert.output_path(key)
         video_convert.touch(key)
     else:
-        path = _source_path(study, loc, v)
+        path, root = _source_path(study, loc, v), loc.path
         if content_type(v.name) is None or not loc.contains(path):
             raise HTTPException(404, "video not found")
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = open_regular(path, root)
     except OSError:
         raise HTTPException(409, "video file unavailable") from None
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode):
-        os.close(fd)
-        raise HTTPException(404, "video not found")
-    return os.fdopen(fd, "rb"), st.st_size
+    return os.fdopen(fd, "rb"), os.fstat(fd).st_size
+
+
+STREAMS_PER_PERSON = 24  # several cameras, tabs and seeks at once; each holds a file open
+_streams: Counter[str] = Counter()
+_streams_lock = threading.Lock()
+
+
+def _stream_ended(sub: str) -> None:
+    with _streams_lock:
+        _streams[sub] -= 1
+        if _streams[sub] <= 0:
+            del _streams[sub]
 
 
 def _parse_range(header: str | None, size: int) -> tuple[int, int] | None | bool:
@@ -157,6 +169,8 @@ def stream_video(study_id: str, video_id: str, request: Request, p: Principal = 
     study, loc = load_study(db, request, p, study_id)
     v = _video(db, study, loc, video_id)
     ctype = content_type(v.name) or "video/mp4"
+    if _streams[p.sub] >= STREAMS_PER_PERSON:
+        raise HTTPException(429, "Too many videos are open. Close some and try again.", headers={"Retry-After": "5"})
     fh, size = _open(study, loc, v)
     rng = _parse_range(request.headers.get("range"), size)
     base = {"Accept-Ranges": "bytes", "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"}
@@ -181,10 +195,15 @@ def stream_video(study_id: str, video_id: str, request: Request, p: Principal = 
         finally:
             fh.close()
 
+    stream = body()
+    with _streams_lock:
+        _streams[p.sub] += 1
+    # When the stream is gone, also if nobody ever read from it.
+    weakref.finalize(stream, _stream_ended, p.sub)
     headers = {**base, "Content-Length": str(length)}
     if rng:
         headers["Content-Range"] = f"bytes {first}-{last}/{size}"
-    return StreamingResponse(body(), status_code=206 if rng else 200, media_type=ctype, headers=headers)
+    return StreamingResponse(stream, status_code=206 if rng else 200, media_type=ctype, headers=headers)
 
 
 class AlignIn(BaseModel):
@@ -286,7 +305,7 @@ def convert_videos(study_id: str, request: Request, body: ConvertIn | None = Non
         path = _source_path(study, loc, v)
         if not loc.contains(path) or os.path.islink(path) or not os.path.isfile(path):
             continue
-        if video_convert.enqueue(video_convert.Source(_key(study, loc, v), path, study.id, v.id), done):
+        if video_convert.enqueue(video_convert.Source(_key(study, loc, v), path, study.id, v.id, loc.path), done):
             queued += 1
     if queued:
         audit.record(p.sub, "video.convert", actor_name=p.display, study_id=study.id, ip=p.ip, detail={"files": queued})

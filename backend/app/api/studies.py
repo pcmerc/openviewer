@@ -10,6 +10,7 @@ import re
 import threading
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
@@ -31,9 +32,11 @@ from ..eeg import (
     montage_as_names, normalize_label, render_extra, render_window,
 )
 from ..analysis import MAP_BANDS, MAX_SPECTRUM_SECONDS, scalp_map, spectrum
-from ..edf_export import ExportComment, ExportError, export_edf
+from ..artifact import BLOCK_SECONDS
+from ..edf_export import ExportComment, export_edf
 from ..formats import FormatError, Recording, open_recording
-from ..layfile import sanitize_comment_text
+from ..layfile import MAX_SECONDS, sanitize_comment_text
+from ..limits import Busy, TooMuchData, heavy
 from ..locations import Location
 from ..models import Annotation, Detection, InterpretationReport, KnownUser, Study, StudyPresence
 from ..notify import mentioned, notify
@@ -63,9 +66,19 @@ def _open_files(study: Study, loc: Location) -> Recording:
     if not loc.contains(path) or os.path.islink(path):
         raise HTTPException(404, "study not found")
     try:
-        return open_recording(path, loc.contains)
+        return open_recording(path, loc.path)
     except (OSError, FormatError, UnicodeError):
         raise HTTPException(409, "study files unavailable") from None
+
+
+@contextmanager
+def _heavy(values: float):
+    """Large pieces of work take turns; when too many are waiting, the reader is asked to try again."""
+    try:
+        with heavy(values):
+            yield
+    except Busy:
+        raise HTTPException(503, "The server is busy. Try again in a moment.", headers={"Retry-After": "5"}) from None
 
 
 def writeback_enabled(loc: Location, study: Study) -> bool:
@@ -124,25 +137,37 @@ def study_summary(s: Study, loc: Location) -> dict:
     }
 
 
+class StudyQuery(BaseModel):
+    q: str = Field("", max_length=100)
+    location: str = Field("", max_length=64)
+    stage: Literal["", "in_progress", "complete"] = ""
+    review: Literal["", "new", "in_review", "reviewed", "needs_review"] = ""
+    sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration", "priority"] = "recent"
+    priority: Literal["", "stat", "urgent", "expedited", "overdue"] = ""
+    assigned: Literal["", "me", "unassigned"] = ""
+    report: Literal["", "none", "draft", "submitted", "signed"] = ""
+    patient: str = Field("", max_length=100)  # exact MRN: one patient's studies
+    include_missing: bool = False
+    also: str = Field("", max_length=36)  # a study to return as well when it is not on this page
+    limit: int = Field(200, ge=1, le=1000)
+    offset: int = Field(0, ge=0, le=1_000_000_000)
+
+
 @router.get("/studies")
-def list_studies(
-    request: Request,
-    q: str = Query("", max_length=100),
-    location: str = Query("", max_length=64),
-    stage: Literal["", "in_progress", "complete"] = "",
-    review: Literal["", "new", "in_review", "reviewed", "needs_review"] = "",
-    sort: Literal["recent", "recorded_desc", "recorded_asc", "name", "duration", "priority"] = "recent",
-    priority: Literal["", "stat", "urgent", "expedited", "overdue"] = "",
-    assigned: Literal["", "me", "unassigned"] = "",
-    report: Literal["", "none", "draft", "submitted", "signed"] = "",
-    patient: str = Query("", max_length=100),  # exact MRN: one patient's studies
-    include_missing: bool = False,
-    also: str = Query("", max_length=36),  # a study to return as well when it is not on this page
-    limit: int = Query(200, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
-    p: Principal = Depends(current_principal),
-    db: Session = Depends(get_db),
+def list_studies_by_url(
+    request: Request, f: Annotated[StudyQuery, Query()], p: Principal = Depends(current_principal), db: Session = Depends(get_db),
 ):
+    """The study list. To look for a patient use the POST form below: an address ends up in proxy logs."""
+    return _list_studies(request, f, p, db)
+
+
+@router.post("/studies/list")
+def list_studies(request: Request, f: StudyQuery, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    return _list_studies(request, f, p, db)
+
+
+def _list_studies(request: Request, f: StudyQuery, p: Principal, db: Session) -> JSONResponse:
+    q, location, patient, also, include_missing = f.q, f.location, f.patient, f.also, f.include_missing
     allowed = {k: v for k, v in _locations(request).items() if p.can_access(v)}
     locs = {k: v for k, v in allowed.items() if k == location} if location else allowed
     all_locations = [{"id": l.id, "name": l.name} for l in allowed.values()]
@@ -157,7 +182,7 @@ def list_studies(
     if q:
         found.append(catalog.matches(q))
     now = datetime.now(timezone.utc)
-    chosen = catalog.filters(stage=stage, review=review, priority=priority, assigned=assigned, report=report, sub=p.sub, now=now)
+    chosen = catalog.filters(stage=f.stage, review=f.review, priority=f.priority, assigned=f.assigned, report=f.report, sub=p.sub, now=now)
     # Counts for the filter chips, before the filters themselves.
     counts = catalog.counts(db, found, {
         "total": and_(true(), *chosen),
@@ -177,7 +202,7 @@ def list_studies(
         "overdue": catalog.overdue(now),
     })
     total = counts.pop("total")
-    page = list(db.scalars(select(Study).where(*found, *chosen).order_by(*catalog.ordering(sort)).offset(offset).limit(limit)))
+    page = list(db.scalars(select(Study).where(*found, *chosen).order_by(*catalog.ordering(f.sort)).offset(f.offset).limit(f.limit)))
     extra = db.scalar(select(Study).where(*scope, Study.id == also)) if also and all(s.id != also for s in page) else None
     # How many studies each patient (by MRN) has here, for the "N EEGs" link on each row.
     mrns = {s.patient_id for s in (*page, *([extra] if extra else [])) if s.patient_id}
@@ -353,7 +378,7 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
 def get_data(
     study_id: str,
     request: Request,
-    start: float = Query(0.0, ge=0),
+    start: float = Query(0.0, ge=0, le=MAX_SECONDS),
     duration: float = Query(10.0, gt=0),
     montage: str = Query("referential", max_length=48),
     lff: float | None = Query(None, gt=0, le=100),
@@ -373,13 +398,18 @@ def get_data(
     study, loc = load_study(db, request, p, study_id)
     rec = _open_files(study, loc)
     # Bound work per request regardless of what the file header claims.
-    if duration * rec.sampling_rate * max(1, rec.waveform_count) > 50_000_000:
+    cost = duration * rec.values_per_second
+    if cost > 50_000_000:
         raise HTTPException(422, "requested window too large for this recording; use a shorter timebase")
+    derivations = _resolve_montage(db, p, rec, montage)
+    if ar:  # reads whole blocks around the window
+        cost += 2 * BLOCK_SECONDS * rec.values_per_second
     try:
-        w = render_window(rec, start, duration, _resolve_montage(db, p, rec, montage), lff, hff, notch, max_points, ar)
+        with _heavy(cost):
+            w = render_window(rec, start, duration, derivations, lff, hff, notch, max_points, ar)
+            extra = render_extra(rec, start, duration, max_points) if rec.extra else []
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    extra = render_extra(rec, start, duration, max_points) if rec.extra else []
     for e in extra:
         e["data"] = base64.b64encode(e["data"].tobytes()).decode()
     audit.record(p.sub, "study.view_data", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
@@ -412,7 +442,7 @@ def _resolve_montage(db: Session, p: Principal, rec: Recording, montage: str):
 def get_spectrum(
     study_id: str,
     request: Request,
-    start: float = Query(..., ge=0),
+    start: float = Query(..., ge=0, le=MAX_SECONDS),
     duration: float = Query(..., ge=1, le=MAX_SPECTRUM_SECONDS),
     montage: str = Query("double_banana", max_length=80),
     notch: float | None = Query(None, gt=0, le=1000),
@@ -422,8 +452,10 @@ def get_spectrum(
     """Power spectrum of each channel over a stretch of the recording."""
     study, loc = load_study(db, request, p, study_id)
     rec = _open_files(study, loc)
+    derivations = _resolve_montage(db, p, rec, montage)
     try:
-        out = spectrum(rec, start, duration, _resolve_montage(db, p, rec, montage), notch)
+        with _heavy(duration * rec.values_per_second):
+            out = spectrum(rec, start, duration, derivations, notch)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     audit.record(p.sub, "study.analysis", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
@@ -435,8 +467,8 @@ def get_map(
     study_id: str,
     request: Request,
     mode: Literal["voltage", "power"] = "voltage",
-    t: float = Query(0.0, ge=0),
-    start: float = Query(0.0, ge=0),
+    t: float = Query(0.0, ge=0, le=MAX_SECONDS),
+    start: float = Query(0.0, ge=0, le=MAX_SECONDS),
     duration: float = Query(10.0, ge=1, le=MAX_SPECTRUM_SECONDS),
     band: str = Query("alpha", pattern="^(" + "|".join(MAP_BANDS) + ")$"),
     lff: float | None = Query(None, gt=0, le=100),
@@ -449,7 +481,8 @@ def get_map(
     study, loc = load_study(db, request, p, study_id)
     rec = _open_files(study, loc)
     try:
-        out = scalp_map(rec, mode, t, start, duration, band, lff, hff, notch)
+        with _heavy(duration * rec.values_per_second if mode == "power" else 0):
+            out = scalp_map(rec, mode, t, start, duration, band, lff, hff, notch)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     audit.record(p.sub, "study.analysis", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
@@ -484,7 +517,7 @@ def _live_annotations(db: Session, study_id: str) -> list[Annotation]:
 def export_segment(
     study_id: str,
     request: Request,
-    start: float = Query(0.0, ge=0),
+    start: float = Query(0.0, ge=0, le=MAX_SECONDS),
     duration: float = Query(..., gt=0),
     anonymize: bool = True,
     comments: bool = True,
@@ -503,7 +536,7 @@ def export_segment(
     notes = [ExportComment(a.onset, a.duration, display_text(a)) for a in _live_annotations(db, study.id)] if comments else []
     try:
         chunks, size = export_edf(rec, start, duration, notes, anonymize)
-    except ExportError as exc:
+    except ValueError as exc:  # ExportError, or too much data at once
         raise HTTPException(422, str(exc)) from None
     audit.record(p.sub, "study.export", actor_name=p.display, study_id=study.id, ip=p.ip,
                  detail={"format": "edf", "start": start, "duration": duration, "anonymized": anonymize, "comments": comments})
@@ -602,7 +635,10 @@ async def get_trends(study_id: str, request: Request, p: Principal = Depends(cur
 
     job = await run_in_threadpool(start)
     # Waiting here takes no thread. Shielded: one reader leaving must not cancel it for the others.
-    return Response(await asyncio.shield(asyncio.wrap_future(job)), media_type="application/json")
+    try:
+        return Response(await asyncio.shield(asyncio.wrap_future(job)), media_type="application/json")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc) if isinstance(exc, (TooMuchData, FormatError)) else "no trends for this recording") from None
 
 
 @router.get("/studies/{study_id}/seizure-burden")
@@ -613,6 +649,7 @@ def seizure_burden(study_id: str, request: Request, p: Principal = Depends(curre
     have a length, and confirmed seizure candidates; overlaps count once.
     """
     study, _ = load_study(db, request, p, study_id)
+    _viewed_comments(p, study)
     marks, sources = seizure_marks(db, study)
     return {**burden.summarize(marks, study.duration_seconds), "sources": sources}
 
@@ -640,10 +677,15 @@ def seizure_marks(db: Session, study: Study) -> tuple[list[tuple[float, float]],
     return marks, sources
 
 
+def _viewed_comments(p: Principal, study: Study) -> None:
+    audit.record(p.sub, "annotation.view", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
+
+
 @router.get("/studies/{study_id}/protocol")
 def study_protocol(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     """Activation procedures and sleep stages worked out from the study's comments."""
     study, _ = load_study(db, request, p, study_id)
+    _viewed_comments(p, study)
     rows = db.execute(
         select(Annotation.onset, Annotation.duration, Annotation.category, Annotation.text)
         .where(Annotation.study_id == study.id, Annotation.deleted.is_(False))
@@ -675,6 +717,7 @@ def annotation_out(a: Annotation, p: Principal) -> dict:
 
 
 MAX_MARK_CHANNELS = 64
+MAX_APP_COMMENTS = 5000  # per study, made here
 ChannelLabel = Annotated[str, StringConstraints(max_length=40)]
 
 
@@ -786,6 +829,7 @@ def _writeback(db: Session, loc: Location, study: Study, *, shared: bool = True)
 @router.get("/studies/{study_id}/annotations")
 def list_annotations(study_id: str, request: Request, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     study, _ = load_study(db, request, p, study_id)
+    _viewed_comments(p, study)
     rows = db.scalars(
         select(Annotation).where(Annotation.study_id == study.id, Annotation.deleted.is_(False)).order_by(Annotation.onset)
     ).all()
@@ -804,6 +848,9 @@ def create_annotation(
     text = sanitize_comment_text(body.text, s.annotation_text_max)
     if not text and not body.category:
         raise HTTPException(422, "category or text is required")
+    if (db.scalar(select(func.count()).where(
+            Annotation.study_id == study.id, Annotation.origin == "app", Annotation.deleted.is_(False))) or 0) >= MAX_APP_COMMENTS:
+        raise HTTPException(409, f"A study can have at most {MAX_APP_COMMENTS} comments.")
     a = Annotation(
         study_id=study.id, origin="app", onset=round(body.onset, 3), duration=round(body.duration, 3),
         category=body.category, text=text, channels=_clean_channels(body.channels),
@@ -823,10 +870,14 @@ def create_annotation(
 
 
 def _load_annotation(db: Session, request: Request, p: Principal, annotation_id: str) -> tuple[Annotation, Study, Location]:
-    a = db.get(Annotation, annotation_id) if len(annotation_id) <= 36 else None
+    # Locked until the change is saved, so that two at once can't both pass the version check.
+    a = db.get(Annotation, annotation_id, with_for_update=True) if len(annotation_id) <= 36 else None
     if a is None or a.deleted:
         raise HTTPException(404, "annotation not found")
-    study, loc = load_study(db, request, p, a.study_id)
+    try:
+        study, loc = load_study(db, request, p, a.study_id)
+    except HTTPException:  # the same answer as for one that doesn't exist
+        raise HTTPException(404, "annotation not found") from None
     if a.origin != "app":
         raise HTTPException(403, "comments from the study file are read-only")
     if a.created_by != p.sub and ROLE_ADMIN not in p.roles:

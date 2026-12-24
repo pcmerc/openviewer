@@ -9,6 +9,11 @@
 # the merge commit and starts this workflow on the tag (workflow_dispatch,
 # because a tag made with the workflow token starts no workflows itself).
 # A tag pushed by hand from main still releases.
+#
+# Actions are pinned to a commit, because a tag can be moved to other code;
+# Dependabot updates the commit and the version beside it. A release builds
+# without layers cached by earlier runs, so it gets the Debian security updates
+# of that day; publish reuses only the layers its own scan job built and scanned.
 name: CI
 
 on:
@@ -30,13 +35,14 @@ env:
   # metadata-action fills the description from the repository's About text,
   # which is empty: set it here so the label and GHCR page are not blank.
   IMAGE_DESCRIPTION: Web-based EEG study review with SSO, trends and collaborative comments
+  CACHE_SCOPE: ${{ startsWith(github.ref, 'refs/tags/') && format('release-{0}', github.run_id) || 'openviewer' }}
 
 jobs:
   version:
     name: VERSION check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0      # the tags
           persist-credentials: false
@@ -60,13 +66,13 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-          cache: pip
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}   # releases use no cache
           cache-dependency-path: backend/requirements-dev.txt
       - run: pip install --require-hashes -r requirements-dev.txt
       # The video conversion tests run ffmpeg, and are skipped without it.
@@ -86,13 +92,14 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'npm' || '' }}
+          package-manager-cache: false
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
@@ -104,12 +111,12 @@ jobs:
     needs: [backend, frontend]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build (linux/amd64)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
@@ -118,12 +125,13 @@ jobs:
           build-args: |
             VERSION=scan
             REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=openviewer
-          cache-to: type=gha,scope=openviewer,mode=max
+          cache-from: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha,scope=openviewer' || '' }}
+          cache-to: type=gha,scope=${{ env.CACHE_SCOPE }},mode=max
       - name: Scan for vulnerabilities (fails on fixable CRITICAL)
         env:
-          TRIVY: docker run --rm -v trivy-cache:/root/.cache -v ${{ runner.temp }}:/scan:ro aquasec/trivy:latest
+          TRIVY: docker run --rm -v trivy-cache:/root/.cache -v ${{ runner.temp }}:/scan:ro aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
         run: |
+          # The scanner is pinned (Dependabot doesn't update it here); its vulnerability database is always current.
           # Report fixable HIGH and CRITICAL findings, then fail only on CRITICAL.
           $TRIVY image --input /scan/openviewer.tar --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --no-progress
           $TRIVY image --input /scan/openviewer.tar --scanners vuln --severity CRITICAL --ignore-unfixed --no-progress --quiet --exit-code 1
@@ -144,7 +152,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -165,7 +173,7 @@ jobs:
             echo "::warning::VERSION says $(cat VERSION), not ${TAG#v}"
           fi
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
           flavor: latest=auto
@@ -186,16 +194,16 @@ jobs:
             org.opencontainers.image.licenses=GPL-3.0-only
         env:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: build
         name: Build and push (linux/amd64, linux/arm64)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -208,10 +216,10 @@ jobs:
             REVISION=${{ github.sha }}
           provenance: mode=max
           sbom: true
-          cache-from: type=gha,scope=openviewer
-          cache-to: type=gha,scope=openviewer,mode=max
+          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
+          cache-to: type=gha,scope=${{ env.CACHE_SCOPE }},mode=max
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -225,7 +233,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Create release

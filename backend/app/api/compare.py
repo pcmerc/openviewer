@@ -27,7 +27,8 @@ MAX_PRIORS = 20
 def same_patient(study: Study, other: Study) -> bool:
     if not study.patient_id or other.patient_id != study.patient_id or other.id == study.id:
         return False
-    return other.location_id == study.location_id or compare.name_key(other.patient_name) == compare.name_key(study.patient_name)
+    name = compare.name_key(study.patient_name)
+    return other.location_id == study.location_id or bool(name) and compare.name_key(other.patient_name) == name
 
 
 def _gap_days(study: Study, prior: Study) -> int:
@@ -40,6 +41,7 @@ def list_priors(study_id: str, request: Request, p: Principal = Depends(current_
     study, _ = load_study(db, request, p, study_id)
     if not study.patient_id:
         return {"items": [], "reason": "no_mrn"}
+    audit.record(p.sub, "study.priors", actor_name=p.display, study_id=study.id, ip=p.ip, coalesce=True)
     allowed = {k: v for k, v in _locations(request).items() if p.can_access(v)}
     rows = db.scalars(select(Study).where(
         Study.patient_id == study.patient_id, Study.id != study.id,

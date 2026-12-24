@@ -31,13 +31,14 @@ STAGES = ("Awake", "N1", "N2", "N3", "REM")
 OPEN_HV_SECONDS = 180.0
 OPEN_PHOTIC_SECONDS = 10.0
 MAX_ITEMS = 500
+MAX_TEXT = 500  # of one comment; a file can hold much longer ones
 
 _END_RE = re.compile(r"\b(end|ends|ended|stop|stops|stopped|off|finish|finished|over|done|post)\b", re.I)
 _RATE_RE = re.compile(r"(\d{1,2}(?:\.\d)?)\s*(?:hz|/\s*s(?:ec)?\b|fps|per\s+sec)", re.I)
 _HV_RE = re.compile(r"^\W*(?:(?:start|begin|end|stop|post)\w*\s+(?:of\s+)?)?(?:hv|hyperventilat\w*|overbreath\w*)\b", re.I)
 _PHOTIC_RE = re.compile(r"^\W*(?:(?:start|begin|end|stop|post)\w*\s+(?:of\s+)?)?(?:photic|ips|flash\w*|strobe)\b", re.I)
 _EYES_RE = re.compile(r"^\W*eyes?\s+(open|opened|opening|closed|close|closure|shut)\b", re.I)
-_STAGE_RE = re.compile(r"^\W*(?:(?:sleep\s+)?stage\s+|sleep\s*[:\-]?\s*)?(awake|wake|wakefulness|drowsy|drowsiness|n1|n2|n3|rem|i{1,3}|[123])\b", re.I)
+_STAGE_RE = re.compile(r"^\W*(?:(?:sleep\s+)?stage\s+|sleep\s*(?:[:\-]\s*)?)?(awake|wake|wakefulness|drowsy|drowsiness|n1|n2|n3|rem|i{1,3}|[123])\b", re.I)
 _STAGE_WORDS = {
     "awake": "Awake", "wake": "Awake", "wakefulness": "Awake",
     "drowsy": "N1", "drowsiness": "N1", "n1": "N1", "i": "N1", "1": "N1",
@@ -56,7 +57,7 @@ def classify(category: str, text: str) -> tuple[str, object] | None:
     ("eyes", "open" | "closed"), ("stage", name).
     """
     category = (category or "").strip()
-    text = (text or "").strip()
+    text = (text or "")[:MAX_TEXT].strip()
     if category == HV:
         return ("hv", "end" if _END_RE.search(text) else "start")
     if category == PHOTIC:
