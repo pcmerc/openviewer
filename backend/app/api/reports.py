@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from .. import acns, audit, daily, report_pdf
 from ..documents import content_disposition
-from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, current_principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, current_principal, needs_attending, require_roles
 from ..config import get_settings
 from ..db import get_db
 from ..layfile import sanitize_comment_text
@@ -56,6 +56,7 @@ def _out(db: Session, study: Study, p: Principal) -> dict:
     return {
         "report": interpretation_out(r, addenda_for(db, study.id)),
         "can_edit": reader,
+        "can_add_addendum": reader and not needs_attending(db, p),
         "trainee": trainee,
         # What this person may do with the report as it is now.
         "can": {
@@ -439,6 +440,9 @@ def add_addendum(
     study_id: str, body: AddendumIn, request: Request,
     p: Principal = Depends(require_roles(*READERS)), db: Session = Depends(get_db),
 ):
+    """Add to a signed report. An administrator can leave this to attendings, as an addendum has no co-signature."""
+    if needs_attending(db, p):
+        raise HTTPException(403, "An addendum is added by an attending.")
     study, _ = load_study(db, request, p, study_id)
     r = db.get(InterpretationReport, study.id)
     if r is None or r.status != "signed":

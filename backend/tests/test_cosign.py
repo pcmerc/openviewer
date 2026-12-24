@@ -183,3 +183,51 @@ def test_cosign_rules(client):
     ha = _login(client, "root", ("ov-admin", "eeg-icu"))
     r = client.post(url + "/recall", json={"rev": 3}, headers=ha)
     assert r.status_code == 200 and r.json()["report"]["status"] == "draft"
+
+
+def test_an_attending_can_be_required_for_addenda_and_reviews(client):
+    h = _login(client, "dr-lee")
+    sid = first_study(client)["id"]
+    url = f"/api/studies/{sid}/interpretation"
+    review, rules = f"/api/studies/{sid}/review", "/api/admin/trainee-rules"
+    _draft(client, h, sid)
+    assert client.post(url + "/sign", json={"rev": 1}, headers=h).status_code == 200
+    assert client.get(rules).status_code == 403 and client.put(rules, json={"require_attending": True}, headers=h).status_code == 403
+
+    # Off unless an administrator turns it on: a trainee is a reader like the others.
+    ht = _login(client, "tina", TRAINEE)
+    assert client.get("/api/me").json()["needs_attending"] is False
+    assert client.get(url).json()["can_add_addendum"] is True
+    assert client.post(url + "/addenda", json={"text": "one"}, headers=ht).status_code == 201
+    for state in ("new", "reviewed"):
+        assert client.put(review, json={"state": state}, headers=ht).status_code == 200
+
+    ha = _login(client, "root", ("ov-admin", "eeg-icu"))
+    assert client.get(rules).json() == {"require_attending": False, "updated_at": None, "updated_by": None}
+    assert client.put(rules, json={"require_attending": "yes"}, headers=ha).status_code == 422
+    r = client.put(rules, json={"require_attending": True}, headers=ha).json()
+    assert r["require_attending"] is True and r["updated_by"] == "root"
+    assert client.get("/api/me").json()["needs_attending"] is False  # not a trainee
+
+    ht = _login(client, "tina", TRAINEE)
+    assert client.get("/api/me").json()["needs_attending"] is True
+    assert client.get(f"/api/studies/{sid}").json()["needs_attending"] is True
+    assert client.get(url).json()["can_add_addendum"] is False
+    assert client.post(url + "/addenda", json={"text": "two"}, headers=ht).status_code == 403
+    for state in ("new", "in_review", "reviewed"):  # reviewed: only an attending reopens it
+        assert client.put(review, json={"state": state}, headers=ht).status_code == 403
+    h = _login(client, "dr-lee")
+    assert client.put(review, json={"state": "new"}, headers=h).status_code == 200
+    assert client.post(url + "/addenda", json={"text": "three"}, headers=h).status_code == 201
+    ht = _login(client, "tina", TRAINEE)
+    assert client.put(review, json={"state": "in_review"}, headers=ht).status_code == 200
+    assert client.put(review, json={"state": "reviewed"}, headers=ht).status_code == 403
+
+    # Off again: applies at once. Each change is audited.
+    ha = _login(client, "root", ("ov-admin", "eeg-icu"))
+    client.put(rules, json={"require_attending": False}, headers=ha)
+    with dbmod.session_factory()() as s:
+        got = s.scalars(select(AuditEvent.detail).where(AuditEvent.action == "admin.trainee_rules").order_by(AuditEvent.id)).all()
+    assert [d["require_attending"] for d in got] == [{"from": False, "to": True}, {"from": True, "to": False}]
+    ht = _login(client, "tina", TRAINEE)
+    assert client.put(review, json={"state": "reviewed"}, headers=ht).status_code == 200

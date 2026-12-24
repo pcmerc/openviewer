@@ -10,6 +10,7 @@ export interface Me {
   email: string;
   roles: Role[];
   groups: string[];
+  needs_attending: boolean; // a trainee who, by the site's rules, can't mark studies reviewed or add addenda
   csrf_token: string;
   idle_timeout_minutes: number;
   mfa: {
@@ -24,6 +25,12 @@ export interface Me {
 
 /** Who needs a second factor: nobody, people who turned it on, those and administrators, everyone. */
 export type MfaPolicy = "off" | "optional" | "admins" | "required";
+
+export interface TraineeRules {
+  require_attending: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+}
 
 export interface MfaPolicyInfo {
   policy: MfaPolicy;
@@ -256,6 +263,7 @@ export interface StudyDetail extends StudySummary {
   writeback_enabled: boolean;
   categories: string[];
   can_annotate: boolean;
+  needs_attending: boolean; // see Me
   export_max_seconds: number;
 }
 
@@ -343,7 +351,8 @@ export interface Interpretation {
 
 export interface InterpretationState {
   report: Interpretation | null;
-  can_edit: boolean; // a reader: may start a report and add addenda
+  can_edit: boolean; // a reader: may start a report
+  can_add_addendum: boolean;
   trainee: boolean;
   /** What this person may do with the report as it is now. */
   can: { write: boolean; sign: boolean; submit: boolean; recall: boolean; return: boolean };
@@ -655,6 +664,8 @@ export const api = {
     request<void>("DELETE", `/api/studies/${encodeURIComponent(id)}/documents/${encodeURIComponent(doc)}`),
   documentUrl: (id: string, doc: string) => `/api/studies/${encodeURIComponent(id)}/documents/${encodeURIComponent(doc)}`,
   mfaDisable: (code: string) => request<{ ok: boolean }>("POST", "/auth/mfa/disable", { code }),
+  adminTraineeRules: () => request<TraineeRules>("GET", "/api/admin/trainee-rules"),
+  adminSetTraineeRules: (require_attending: boolean) => request<TraineeRules>("PUT", "/api/admin/trainee-rules", { require_attending }),
   adminMfaPolicy: () => request<MfaPolicyInfo>("GET", "/api/admin/mfa-policy"),
   adminSetMfaPolicy: (policy: MfaPolicy) => request<MfaPolicyInfo>("PUT", "/api/admin/mfa-policy", { policy }),
 

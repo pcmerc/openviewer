@@ -39,6 +39,7 @@ from ..auth import (
     utcnow,
     verify_custom_jwt,
     verify_id_token,
+    needs_attending,
 )
 from ..config import get_settings
 from ..db import get_db
@@ -342,6 +343,7 @@ def me(p: Principal = Depends(session_principal), db: Session = Depends(get_db))
         "email": p.email,
         "roles": sorted(p.roles),
         "groups": p.groups,
+        "needs_attending": needs_attending(db, p),  # a trainee who can't mark studies reviewed or add addenda
         "csrf_token": p.csrf_token,
         "idle_timeout_minutes": get_settings().session_idle_timeout_minutes,
         "mfa": {

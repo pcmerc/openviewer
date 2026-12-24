@@ -570,7 +570,7 @@ export default function Studies() {
         )}
       </section>
       <section className="detail-pane">
-        {selected ? <StudyDetailPane study={selected} canReview={canReview} onChange={replace} onPatient={patient ? undefined : showPatient} /> : (
+        {selected ? <StudyDetailPane study={selected} canReview={canReview} needsAttending={!!me?.needs_attending} onChange={replace} onPatient={patient ? undefined : showPatient} /> : (
           <div className="empty">{assigned === "me" && data?.items.length === 0 ? "Nothing is assigned to you." : "Select a study"}</div>
         )}
       </section>
@@ -579,7 +579,7 @@ export default function Studies() {
 }
 
 /** Shared review state with the actions that move it on. */
-export function ReviewControl({ study, canReview, onChange }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void }) {
+export function ReviewControl({ study, canReview, needsAttending, onChange }: { study: StudySummary; canReview: boolean; needsAttending: boolean; onChange: (s: StudySummary) => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const set = async (state: ReviewState) => {
@@ -602,8 +602,9 @@ export function ReviewControl({ study, canReview, onChange }: { study: StudySumm
       {canReview && (
         <span style={{ display: "flex", gap: 6 }}>
           {r.state === "new" && <button className="btn sm" disabled={busy} onClick={() => set("in_review")}>Start review</button>}
-          {r.state !== "reviewed" && <button className="btn sm primary" disabled={busy} onClick={() => set("reviewed")}>Mark reviewed</button>}
-          {r.state !== "new" && <button className="btn sm ghost" disabled={busy} onClick={() => set("new")}>Reopen</button>}
+          {r.state !== "reviewed" && !needsAttending && <button className="btn sm primary" disabled={busy} onClick={() => set("reviewed")}>Mark reviewed</button>}
+          {needsAttending && <span className="faint">{r.state === "reviewed" ? "An attending can reopen it" : "An attending marks it reviewed"}</span>}
+          {r.state !== "new" && !(needsAttending && r.state === "reviewed") && <button className="btn sm ghost" disabled={busy} onClick={() => set("new")}>Reopen</button>}
         </span>
       )}
     </div>
@@ -741,7 +742,7 @@ export function PriorityControl({ study, canReview, onChange }: { study: StudySu
   );
 }
 
-function StudyDetailPane({ study, canReview, onChange, onPatient }: { study: StudySummary; canReview: boolean; onChange: (s: StudySummary) => void; onPatient?: (mrn: string) => void }) {
+function StudyDetailPane({ study, canReview, needsAttending, onChange, onPatient }: { study: StudySummary; canReview: boolean; needsAttending: boolean; onChange: (s: StudySummary) => void; onPatient?: (mrn: string) => void }) {
   const [prefs] = usePrefs();
   const [anns, setAnns] = useState<Annotation[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -791,7 +792,7 @@ function StudyDetailPane({ study, canReview, onChange, onPatient }: { study: Stu
         </button>
       </div>
 
-      {study.status === "ok" && <ReviewControl study={study} canReview={canReview} onChange={onChange} />}
+      {study.status === "ok" && <ReviewControl study={study} canReview={canReview} needsAttending={needsAttending} onChange={onChange} />}
       {study.status === "ok" && <AssignControl study={study} canReview={canReview} onChange={onChange} />}
       {study.status === "ok" && <PriorityControl study={study} canReview={canReview} onChange={onChange} />}
 

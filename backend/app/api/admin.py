@@ -10,20 +10,54 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .. import audit, entries
-from ..auth import ROLE_ADMIN, ROLE_DEV, Principal, require_roles
+from ..auth import ROLE_ADMIN, ROLE_DEV, TRAINEE_RULES_KEY, Principal, attending_required, aware, require_roles
 from ..config import get_settings
 from ..db import get_db
-from ..models import AuditEvent, Study
+from ..models import AuditEvent, SiteSetting, Study
 from ..scanner import PENDING_GRACE, take_over
 from ..writeback import studies_awaiting_writeback
 from .studies import load_study
 
 router = APIRouter(prefix="/api/admin")
+
+
+class TraineeRules(BaseModel):
+    require_attending: StrictBool
+
+
+def _trainee_rules(db: Session) -> dict:
+    row = db.get(SiteSetting, TRAINEE_RULES_KEY)
+    return {
+        "require_attending": attending_required(db),
+        "updated_at": aware(row.updated_at).isoformat() if row else None,
+        "updated_by": (row.value.get("by_name") or row.updated_by) if row else None,
+    }
+
+
+@router.get("/trainee-rules")
+def get_trainee_rules(p: Principal = Depends(require_roles(ROLE_ADMIN)), db: Session = Depends(get_db)):
+    return _trainee_rules(db)
+
+
+@router.put("/trainee-rules")
+def set_trainee_rules(body: TraineeRules, p: Principal = Depends(require_roles(ROLE_ADMIN)), db: Session = Depends(get_db)):
+    """Whether only attendings add addenda and mark studies reviewed. Applies at once."""
+    before = attending_required(db)
+    row = db.get(SiteSetting, TRAINEE_RULES_KEY, with_for_update=True)
+    if row is None:
+        row = SiteSetting(key=TRAINEE_RULES_KEY)
+        db.add(row)
+    row.value = {"require_attending": body.require_attending, "by_name": p.display[:200]}
+    row.updated_at, row.updated_by = datetime.now(timezone.utc), p.sub
+    db.commit()
+    audit.record(p.sub, "admin.trainee_rules", actor_name=p.display, ip=p.ip,
+                 detail={"require_attending": {"from": before, "to": body.require_attending}})
+    return _trainee_rules(db)
 
 
 @router.get("/status")
