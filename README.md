@@ -441,6 +441,11 @@ signing:
   report with a note. A returned report is a draft again and the trainee is
   notified. The trainee (or an admin) can **Recall** a report that has not
   been signed yet.
+* By default a trainee can add an addendum to a signed report and mark a
+  study reviewed, like any reader. To leave both to attendings, turn on
+  **Admin → Users → Trainees → Require an attending**. It also keeps
+  trainees from reopening a reviewed study; they can still start a review.
+  It applies at once, and each change is in the audit log.
 * Nobody co-signs their own report, including someone who was a trainee when
   they sent it.
 * The statement offered at co-signature comes from `OV_COSIGN_ATTESTATION`;

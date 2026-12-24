@@ -667,14 +667,14 @@ export default function Review({ id, initialTime, initialPanel, initialPin }: { 
         <select
           className={`select sm review-select ${study.review.state}`}
           aria-label="Review state"
-          title={study.review.by ? `${study.review.state === "reviewed" ? "Reviewed" : "In review"} by ${study.review.by}` : "Shared review state"}
+          title={study.needs_attending && study.review.state === "reviewed" ? "Reviewed. An attending can reopen it." : study.review.by ? `${study.review.state === "reviewed" ? "Reviewed" : "In review"} by ${study.review.by}` : "Shared review state"}
           value={study.review.state}
-          disabled={!study.can_annotate}
+          disabled={!study.can_annotate || (study.needs_attending && study.review.state === "reviewed")}
           onChange={(e) => setReview(e.target.value as ReviewState)}
         >
           <option value="new">Not reviewed</option>
           <option value="in_review">In review</option>
-          <option value="reviewed">Reviewed ✓</option>
+          <option value="reviewed" disabled={study.needs_attending}>Reviewed ✓{study.needs_attending && study.review.state !== "reviewed" ? " (attending)" : ""}</option>
         </select>
         {viewers.length > 0 && (
           <div className="viewers" title={`Also viewing: ${viewers.join(", ")}`}>

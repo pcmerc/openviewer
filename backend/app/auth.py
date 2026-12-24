@@ -261,6 +261,20 @@ def mfa_policy(db: Session, settings: Settings) -> str:
     return value if value in ("off", "optional", "admins", "required") else settings.mfa_policy
 
 
+TRAINEE_RULES_KEY = "trainee_rules"
+
+
+def attending_required(db: Session) -> bool:
+    """An administrator's choice: whether addenda and marking a study reviewed are left to attendings. Off by default."""
+    row = db.get(SiteSetting, TRAINEE_RULES_KEY)
+    return row is not None and isinstance(row.value, dict) and row.value.get("require_attending") is True
+
+
+def needs_attending(db: Session, p: Principal) -> bool:
+    """Whether this person is a trainee whom that choice applies to."""
+    return ROLE_TRAINEE in p.roles and attending_required(db)
+
+
 def mfa_mandatory(policy: str, roles: set[str]) -> bool:
     """Whether the policy itself requires a second factor of someone with these roles."""
     return policy == "required" or (policy == "admins" and ROLE_ADMIN in roles)

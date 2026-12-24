@@ -533,7 +533,8 @@ export default function ReportPanel({
                 <div className="rp-text">{a.text}</div>
               </div>
             ))}
-            {state?.can_edit && (
+            {state?.can_edit && !state.can_add_addendum && <div className="faint">An attending adds addenda to a signed report.</div>}
+            {state?.can_add_addendum && (
               <div className="rp-section">
                 <label className="rp-label" htmlFor="rp-addendum">Add an addendum</label>
                 <AutoText id="rp-addendum" value={addendum} onChange={setAddendum} />

@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, HardDrive, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminStatus, type AdminUser, type AuditEvent, type MfaPolicy, type MfaPolicyInfo, type ProblemList, type ReportSections, type ReportTemplate, type ReportTemplates } from "../api";
+import { api, type AdminStatus, type AdminUser, type AuditEvent, type MfaPolicy, type MfaPolicyInfo, type ProblemList, type ReportSections, type ReportTemplate, type ReportTemplates, type TraineeRules } from "../api";
 import { MissingStudies } from "../components/MissingStudies";
 import { PhraseEditor } from "../components/Phrases";
 import { categoryColor, useToast } from "../components/ui";
@@ -226,7 +226,7 @@ const AUDIT_ACTIONS = [
   "report.discard", "report.pdf", "video.view", "video.convert", "video.align", "search.run", "notification.list",
   "montage.create", "montage.update", "montage.delete",
   "admin.audit_view", "admin.problems_view", "admin.study_remove", "admin.study_restore", "admin.relink_view", "admin.study_relink", "admin.rescan", "admin.categories_update", "admin.report_templates_update",
-  "admin.users_view", "admin.mfa_reset", "admin.mfa_policy", "auth.mfa_disable",
+  "admin.users_view", "admin.mfa_reset", "admin.mfa_policy", "admin.trainee_rules", "auth.mfa_disable",
 ];
 
 const POLICIES: { id: MfaPolicy; label: string; desc: string }[] = [
@@ -295,6 +295,43 @@ function MfaPolicyPicker({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+function TraineeRulesPicker() {
+  const [info, setInfo] = useState<TraineeRules | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    api.adminTraineeRules().then(setInfo, (e: Error) => toast(e.message, "warn"));
+  }, [toast]);
+  if (!info) return null;
+  const save = async (on: boolean) => {
+    setBusy(true);
+    try {
+      setInfo(await api.adminSetTraineeRules(on));
+      toast(on ? "Trainees now need an attending" : "Trainees no longer need an attending");
+    } catch (e) {
+      toast((e as Error).message, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mfa-policy">
+      <b>Trainees</b>
+      <label className={`mfa-policy-opt${info.require_attending ? " on" : ""}`}>
+        <input type="checkbox" checked={info.require_attending} disabled={busy} onChange={(e) => save(e.target.checked)} />
+        <span>
+          <b>Require an attending</b>
+          <small>
+            Only attendings add addenda to signed reports, mark studies reviewed and reopen them. Trainees can still start a
+            review. Either way, a trainee's report needs a co-signature.
+          </small>
+        </span>
+      </label>
+      {info.updated_at && <div className="faint" style={{ fontSize: 12.5 }}>Set by {info.updated_by ?? "an administrator"} {relTime(info.updated_at)}.</div>}
+    </div>
+  );
+}
+
 function Users() {
   const [items, setItems] = useState<AdminUser[] | null>(null);
   const [err, setErr] = useState("");
@@ -317,6 +354,7 @@ function Users() {
   return (
     <div className="card">
       <MfaPolicyPicker onChanged={load} />
+      <TraineeRulesPicker />
       <div style={{ padding: "14px 16px 0" }}>
         <b>People who have signed in</b>
         <div className="faint" style={{ fontSize: 13 }}>

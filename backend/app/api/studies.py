@@ -22,7 +22,7 @@ from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from .. import artifact, audit, burden, catalog, daily, protocol
-from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, require_roles, roles_for
+from ..auth import ROLE_ADMIN, ROLE_TRAINEE, ROLE_USER, Principal, aware, current_principal, needs_attending, require_roles, roles_for
 from ..capacity import give_back
 from ..catalog import recorded_time, study_stage
 from ..config import get_settings
@@ -232,7 +232,10 @@ def set_review(
 ):
     """Set the shared review state (start review, mark reviewed, reopen)."""
     study, loc = load_study(db, request, p, study_id)
+    db.refresh(study, with_for_update=True)  # an attending may be signing at this moment
     before = study.review_state
+    if "reviewed" in (body.state, before) and needs_attending(db, p):
+        raise HTTPException(403, "An attending marks a study reviewed." if body.state == "reviewed" else "An attending reopens a reviewed study.")
     study.review_state = body.state
     if body.state == "new":
         study.review_by_sub, study.review_by_name, study.review_at = "", "", None
@@ -370,6 +373,7 @@ def get_study(study_id: str, request: Request, p: Principal = Depends(current_pr
         "writeback_enabled": writeback_enabled(loc, study),
         "categories": current_categories(db),
         "can_annotate": bool(p.roles & {ROLE_USER, ROLE_ADMIN}),
+        "needs_attending": needs_attending(db, p),
         "export_max_seconds": get_settings().max_export_seconds,
     }
 
